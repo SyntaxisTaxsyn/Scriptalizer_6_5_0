@@ -1,0 +1,1466 @@
+﻿Imports System.IO
+Imports System.Text
+Imports System.Text.RegularExpressions
+Imports System.Net
+Imports System.Net.Security
+Imports System.Net.SecurityProtocolType
+Imports System.Security.Cryptography
+Imports System.Security.Cryptography.X509Certificates
+Imports System.Web.Hosting.HostingEnvironment
+
+#Const DebugVersion = False   '' Set to true to allow rule selection via input string (including generating character lists in output)
+#Const StringBuilder = False  '' Set to true and recompile to use stringbuilder rather than string concatenation. Tests suggest there's very little to choose performance-wise
+
+Public Enum ConfigTypes
+    ExternalFile
+    ConfigData
+End Enum
+
+Public Module StartupCheck   '' Static module used to check if this is the "Master" DLL on Scriptalizer server, or a licensed DLL on a customer's own server
+    Public CheckedOK As Boolean? ' <<<<<<<<<<<<< Dont leave this like this for deployment you tit!!!!!!!!!!!!!!!
+    Public LocalKey As String = String.Empty
+    Private LogLock As New Object()
+    Public retstring As String = ""
+
+    Public Sub Startcheck()
+        If LocalKey = String.Empty Then  '' Will only be true on first call after loading DLL into memory
+            LocalKey = (File.ReadAllText(MapPath("\App_Data\Licenses.txt")) & Space(36)).Substring(0, 36).ToUpper() '' get the FIRST API Key in the licenses file
+            'retstring = retstring & "-" & LocalKey
+        End If
+
+        If HashCompute(LocalKey, 5665810) = vbTab & "6??#V^F????" & vbCr & "w?cj?q?" Then  '' 5665810 is a magic number; means nothing but DO NOT CHANGE!
+            CheckedOK = True       '' All OK, first key in license file is known as master key so we're running the "master" DLL.
+            Exit Sub
+        End If
+
+        Dim Localsalt As String = String.Empty
+        Dim NumSalt As Int32 = 0
+        Randomize(Now.Ticks)
+        Dim Random_Number As Random = New Random()
+        For i As Integer = 0 To 6   '' Generate a 7-character string + 7-digit number to use as a salt
+            Dim r As Integer = Random_Number.Next(0, 36)
+            Localsalt &= "09FHUJBCNTLW26KAS8VX3ZQM4DYGPOI175ER".Substring(r, 1)
+            NumSalt = (NumSalt * 10) + r
+            System.Diagnostics.Debug.Print(r.ToString() & " " & NumSalt & " " & Localsalt)
+        Next
+        Dim localhash As String = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(HashCompute(LocalKey, NumSalt))) '' Generate a hash using our API key + randomised salt
+        LogMessage("Numsalt=" & NumSalt.ToString() & " localsalt=" & Localsalt)
+        Dim remotehash As String = SendCall(LocalKey & Localsalt)    '' Send our API key + randomised salt to the master server
+        CheckedOK = remotehash = localhash  '' If our own hash matches the master's version, all is good - we're licensed :-)
+        retstring = remotehash & "-" & localhash
+    End Sub
+
+    Private Function SendCall(param As String) As String
+        '' Call the master DLL to get it's version of the hash of our API + Salt
+        Dim sResponse As String = String.Empty
+        Try
+            ServicePointManager.SecurityProtocol = ServicePointManager.SecurityProtocol Or Ssl3 Or Tls12
+            ServicePointManager.ServerCertificateValidationCallback = New RemoteCertificateValidationCallback(AddressOf ValidateRemoteCertificate)
+            Dim req As HttpWebRequest = DirectCast(WebRequest.Create("https://scriptalizer.co.uk/LicenseCheck.aspx?x=" & param), HttpWebRequest)
+            req.Method = "GET"
+            req.Timeout = 10000
+            req.ContentType = "text/plain; charset=utf-8"
+            req.ContentLength = 0
+            Dim rsp As HttpWebResponse = DirectCast(req.GetResponse(), HttpWebResponse)
+            Dim sr As New StreamReader(rsp.GetResponseStream())
+            sResponse = sr.ReadToEnd()
+            sr.Close()
+        Catch ex As Exception
+            If TypeOf ex Is WebException Then
+                Try
+                    Dim rsp As HttpWebResponse = CType(ex, WebException).Response
+                    If rsp IsNot Nothing Then
+                        Dim str As New IO.StreamReader(rsp.GetResponseStream())
+                        sResponse = str.ReadToEnd()
+                        str.Close()
+                    End If
+                Finally
+                End Try
+            End If
+            sResponse = "!" & ex.Message
+        End Try
+
+        Return sResponse
+    End Function
+
+    Private Function ValidateRemoteCertificate(ByVal sender As Object, ByVal certificate As X509Certificate, ByVal chain As X509Chain, ByVal policyErrors As SslPolicyErrors) As Boolean
+        Return policyErrors = SslPolicyErrors.None  '' return false if there are any security policy errors, as that may indicate a hacking attempt
+    End Function
+
+    Private Function HashCompute(sPassword As String, nSalt As Int32) As String
+        '' utility function to generate a SHA1x hash from our API key and one-time salt
+        Dim encoder As New ASCIIEncoding()
+        Dim _secrets As [Byte]() = encoder.GetBytes(sPassword)
+
+        Dim _salts As [Byte]() = New [Byte](3) {}
+        If nSalt < 0 Then
+            nSalt = 0 - nSalt
+        End If
+
+        _salts(0) = 0
+        _salts(1) = CType((nSalt >> 16) Mod 255, [Byte])
+        _salts(2) = CType((nSalt >> 8) Mod 255, [Byte])
+        _salts(3) = CType((nSalt) Mod 255, [Byte])
+
+        Dim toHash As [Byte]() = New [Byte](_secrets.Length + (_salts.Length - 1)) {}
+        Array.Copy(_secrets, 0, toHash, 0, _secrets.Length)
+        Array.Copy(_salts, 0, toHash, _secrets.Length, _salts.Length)
+        Dim sha1x As SHA1
+        sha1x = SHA1.Create()
+        Dim computedHash As [Byte]() = sha1x.ComputeHash(toHash)
+        LogMessage("Hashing" & sPassword & ":" & nSalt.ToString() & " =  " & encoder.GetString(computedHash))
+        Return encoder.GetString(computedHash)
+    End Function
+
+    Private Sub LogMessage(msg As String)
+        '' utility to write to our logfile. A new file is created for each day.
+        Dim fn As String = System.Web.Hosting.HostingEnvironment.MapPath("/app_data/logs/") & String.Format("{0:yyyyMMdd}", DateTime.Today) & ".log"
+        SyncLock LogLock  '' ensure single-threaded write access to logfile
+            Using sw As New StreamWriter(fn, True)
+                sw.WriteLine(msg)
+                sw.Flush()
+                sw.Close()
+            End Using
+        End SyncLock
+    End Sub
+End Module
+
+'' ****************************************************************************************************************************
+'' ****************************************************************************************************************************
+'' IMPORTANT ''  Don't forget to include a SIGNED version for redistribution, and an UNSIGNED version for the live website  ***
+'' *** ^^^^^^^^^^^^         IGNORE ABOVE INSTRUCION; DLL is no longer distributed in that way :-)         ^^^^^^^^^^^^^^^^^ ***
+'' ****************************************************************************************************************************
+'' ****************************************************************************************************************************
+Public Class Scriptalizer
+    Implements IDisposable
+    Private fontName As String = "unknown"
+    Private fontVersion As Decimal = 0.0
+    Private CrossoutFrequency As Integer = 0
+    Private ReadOnly CrossoutChars As Integer() = {8244, 8354, 8357, 8352, 8353}  '' 1- to 5- character strikethroughs
+    Private ReadOnly AnchorChars As Integer() = {9617, 9618, 9619}   '' Define additional anchor strokes here in future with no other code changes
+    Private ReadOnly EndstrokeChars As Integer() = {9474, 9508}      '' Define additional end strokes here in future with no other code changes
+    Private ReadOnly ConfigAnchors(25) As String                     '' Loaded from Config file; 0=never, 1=50% of time, 2=always
+    Private ReadOnly ConfigEndStrokes(25) As String                  '' Loaded from Config file; 0=never, 1=50% of time, 2=always
+    Private ReadOnly ConfigAnchorsAfterCaps(25) As String            '' Loaded from Config file; 0=never, 1=50% of time, 2=always
+    Private FiftyPercent As Boolean = False                 '' Flag to pass indicate only replace 50% of matches
+    Private randomiser As Integer = 0                       '' 
+    Private replaceoptions As Integer()                     '' temp array referred to in RegExp callback functions; can't be passed as parameter
+    Private alternator As Integer = 0                   '' temp flag to toggle true/false in RegExp callback functions
+    Private KeepEndChar As Boolean = False                  '' Keep or replace last character of match string
+    Private KeepStartChar As Boolean = False                '' Keep or replace first character of match string
+    Private MyRandom As New Random() '' NOTE: This *must* be defined as a single instance of random, and not declared NEW within ReplaceLoop. Doing so returns the SAME NUMBERS
+    Private ThisHasTriples As Boolean = False
+    Private UseTripleToggle As Boolean = False
+
+    Public Function Scriptalize(InputText As String, Config As String, ConfigType As ConfigTypes, ErrorFrequency As Integer) As String
+        Try
+            If CheckedOK Is Nothing Then  '' PERFORM STARTUP CHECK WITH QuantumEnterprises
+                Startcheck()
+            End If
+            If Not CheckedOK Then
+                Return ("S!006: License key not validated with QuantumEnterprises" & retstring.ToLower)
+            End If
+
+            Dim sConfig As String() = Nothing  '' this will hold each line of the config file
+            Select Case ConfigType
+                Case ConfigTypes.ExternalFile                '' load config from external file (used 99.99% of the time)
+                    Try
+                        sConfig = File.ReadAllLines(Config)
+                    Catch ex0 As Exception
+                        Return "S!001: Unable to load config from file " & Config
+                    End Try
+                Case ConfigTypes.ConfigData                  '' config data is passed in as a parameter
+                    If Config.Contains(vbCr) Then
+                        sConfig = Config.Split(vbLf)
+                    Else
+                        sConfig = Config.Split(vbCr)
+                    End If
+                    For i As Integer = 0 To sConfig.Length - 1
+                        sConfig(i) = sConfig(i).Replace(vbCr, "").Replace(vbLf, "")
+                    Next
+                    'Case ConfigTypes.Standard
+                    '' Never implemented
+            End Select
+
+            If UBound(sConfig) > 5 Then
+                fontName = sConfig(0).Replace("""", "")                     '' Font name is in first line 
+                fontVersion = CDec(sConfig(2).Replace("""", String.Empty))  '' Font version is in third line; default font size is in second, but we're not interested in that
+                For i As Integer = 0 To 25                                  '' Load config flags into arrays
+                    ConfigAnchors(i) = sConfig(i + 3).Split(",")(0)
+                    ConfigEndStrokes(i) = sConfig(i + 3).Split(",")(1)
+                    If fontVersion > 4.0 Then
+                        ConfigAnchorsAfterCaps(i) = sConfig(i + 3 + 26)
+                    End If
+                Next
+            Else
+                Return "S!004: Invalid or corrupt Config data"  '' Config data is much too short
+            End If
+
+            If fontVersion = 0.0 Then
+                Return "S!002: invalid, corrupt or missing config data"
+            End If
+        Catch x As Exception
+            Return "S!003: an Error processing your configuration file. Please contact Quantum Enterprises for support, quoting error message """ & x.Message & """"
+        End Try
+
+        Try
+            CrossoutFrequency = CInt(ErrorFrequency)
+            Return ProcessAll(InputText)             '' This is where the magic happens...
+        Catch x1 As Exception
+            Return "S!005: Error occurred during scriptalization; Please contact Quantum Enterprises for support, quoting error message """ & x1.Message & """"
+        End Try
+        Return "S!099: Unexpected program condition; Please contact Quantum Enterprises for support, quoting error message ""S!099"""
+    End Function
+
+    Private Function ProcessAll(sInput As String) As String
+        Dim rules As Boolean() = {False, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True} ' array of rules to process (includes "rules" to insert mistakes). EXTEND this array if new rules added!
+        Dim sOutput As String = sInput
+
+        ' PS Debug
+        rules(1) = True ' process anchor
+        rules(2) = True ' words end in e no endstroke
+        rules(3) = True ' anchor after capital & process endstroke
+        rules(4) = True ' words starting with r
+        rules(5) = True ' words starting with s 
+        rules(6) = True ' words starting with m
+        rules(7) = True ' words starting with n
+        rules(8) = True ' words ending with g
+        rules(9) = True ' words ending with y 
+        rules(10) = True ' words ending with t
+        rules(11) = True ' words ending with x
+        rules(12) = True ' words ending with s
+        rules(13) = True ' replace char pairs
+        rules(14) = True ' double small letters
+        rules(15) = True ' oo letter pairs
+        rules(16) = True ' single letters
+        rules(17) = True ' process number triples
+        rules(18) = True ' process single numbers
+        rules(19) = True ' process word end only e
+        rules(20) = True ' words ending with o
+        rules(21) = True ' words ending with p
+        rules(22) = True ' words ending with w
+        rules(23) = True ' words ending with e
+        rules(24) = True ' deduplicate
+        rules(25) = True ' crossing out
+
+#If DebugVersion Then    '' In debug mode we can turn rules on or off, or generate a character set output
+        If sInput.StartsWith("RULES:") Then
+            sOutput = sInput.Substring(6)
+            sOutput = sOutput.Substring(0, sOutput.IndexOf(";"))
+            For i As Integer = 1 To 25
+                rules(i) = False
+            Next
+            For Each r As String In sOutput.Split(",")
+                If IsNumeric(Trim(r)) Then
+                    rules(CInt(Trim(r))) = True
+                End If
+            Next
+            sOutput = sInput.Substring(sInput.IndexOf(";") + 1)
+        ElseIf sInput = "DEBUG:CHARS" Then
+            Return GenerateChars()
+        End If
+#End If
+        If Not sOutput.EndsWith(" ") Then
+            sOutput &= " "
+        End If
+        Dim rule As Integer = 0 '' For debugging purposes only
+        Try   '' we now sequentially apply each rule in turn (but only if that rule is enabled; rules can be disabled only when running the debug version)
+            '' we could make the tests 'If rules(rule) Then' dependent on compiler option, but that would make the source almost unreadable!
+            '1 Check starting letters and compare with config file. Add anchor stroke before letter if called for.
+            rule = 1
+            If rules(rule) Then
+                For letter As Integer = 0 To 25
+                    sOutput = ProcessAnchor(sOutput, letter)
+                Next
+            End If
+
+            If Not fontVersion < 3.0 Then
+                '2	Words ending in 'e' no end stroke (ver 3.00 and above)
+                rule = 2
+                If rules(rule) Then
+                    ConfigEndStrokes(Asc("e") - Asc("a")) = 0 '' ALWAYS switch off end-strokes for "e"
+                End If
+
+                If Not fontVersion < 4.02 Then
+                    '3	Anchor added on second letter after a capital letter (ver 4.02 and above)
+                    rule = 3
+                    If rules(rule) Then
+                        For letter As Integer = 0 To 25
+                            sOutput = ProcessAnchorAfterCapital(sOutput, letter)
+                        Next
+                    End If
+
+                End If ' v4.02
+            End If     ' v3.00
+
+            '3	Check ending letters, and compare with config. file. Add ending stroke after letter if called for. (Leave space)
+            rule = 3 '' we have TWO rule three's.... 
+            If rules(rule) Then
+                For letter As Integer = 0 To 25
+                    sOutput = ProcessEndStroke(sOutput, letter)
+                Next
+            End If
+
+            '4	Check for words starting with 'r' or '<anchor>r' and replace with alternative (ALT+181)
+            rule = 4
+            If rules(rule) Then
+                If Not fontVersion > 5 Then
+                    sOutput = ProcessWordStart(sOutput, "r", {9569}, True)
+                Else
+                    If fontVersion >= 6 Then
+                        sOutput = ProcessWordStart(sOutput, "r", {9569, 167, 1025, 8608}, True)
+                    Else
+                        sOutput = ProcessWordStart(sOutput, "r", {9569, 167}, True)
+                    End If
+                End If
+            End If
+
+            '5	Check for words starting with 's' or '<anchor> s' and replace with alternative (ALT+182)
+            rule = 5
+            If rules(rule) Then
+                If Not fontVersion < 5.0 Then
+                    If fontVersion >= 6 Then
+                        sOutput = ProcessWordStart(sOutput, "s", {-8486, -9570, -1026, -8609}, True)
+                    Else
+                        sOutput = ProcessWordStart(sOutput, "s", {-8486, -9570}, True)
+                    End If
+                Else
+                    sOutput = ProcessWordStart(sOutput, "s", {9570}, True)
+                End If
+            End If
+
+            '6	Check for words starting with 'm' or '<anchor> m' and replace with alternative (ALT+283)
+            rule = 6
+            If rules(rule) Then
+                If fontVersion >= 6 Then
+                    sOutput = ProcessWordStart(sOutput, "m", {8592, 1106}, True)
+                Else
+                    sOutput = ProcessWordStart(sOutput, "m", {8592}, True)
+                End If
+
+            End If
+
+            '7	Check for words starting with 'n' or '<anchor> n' and replace with alternative (ALT+284)
+            rule = 7
+            If rules(rule) Then
+                If fontVersion >= 6 Then
+                    sOutput = ProcessWordStart(sOutput, "n", {8735, 1107}, True)
+                Else
+                    sOutput = ProcessWordStart(sOutput, "n", {8735}, True)
+                End If
+
+            End If
+
+            If Not fontVersion < 3.0 Then
+                '11	Check for words starting with 'x' or  '<anchor> 'x' and replace with alternative ChrW$(8250) (ver 3.00 and above)
+                rule = 11
+                If rules(rule) Then
+                    If fontVersion >= 6 Then
+                        sOutput = ProcessWordStart(sOutput, "x", {8250, 8605}, True)
+                    Else
+                        sOutput = ProcessWordStart(sOutput, "x", {8250}, True)
+                    End If
+
+                End If
+            End If
+
+            '12	Check for words ending with 's' or <ending stroke> s' and replace with alterative (ALT+183) 
+            rule = 12
+            If rules(rule) Then
+                If Not fontVersion < 5.0 Then
+                    If fontVersion >= 6 Then
+                        sOutput = ProcessWordEnd(sOutput, "s", {-8494, -9558, -1027, -8610}, True)
+                    Else
+                        sOutput = ProcessWordEnd(sOutput, "s", {-8494, -9558}, True)
+                    End If
+                Else
+                    sOutput = ProcessWordEnd(sOutput, "s", {9558}, True)
+                End If
+            End If
+
+            If Not fontVersion < 2.0 Then
+                '8	Check for words ending with 'g' and replace with alternative ChrW$(8776) (ver 2.00 and above)
+                rule = 8
+                If rules(rule) Then
+                    If fontVersion < 5.0 Then                                           '' DTP added 19/7/17
+                        sOutput = ProcessWordEnd(sOutput, "g", {8776}, False)
+                    Else
+                        If fontVersion >= 6 Then
+                            sOutput = ProcessWordEnd(sOutput, "g", {8776, 8525, 8598, 8611}, False)
+                        Else
+                            sOutput = ProcessWordEnd(sOutput, "g", {8776, 8525}, False)     '' DTP added 19/7/17
+                        End If
+
+                    End If
+                End If
+
+                '9	Check for words ending with 'y' and replace with alternative ChrW$(8800) (ver 2.00 and above)
+                rule = 9
+                If rules(rule) Then
+                    If fontVersion < 5.0 Then
+                        sOutput = ProcessWordEnd(sOutput, "y", {8800}, False)
+                    Else
+                        If fontVersion >= 6 Then
+                            sOutput = ProcessWordEnd(sOutput, "y", {8800, 8526, 8599, 8612}, False)
+                        Else
+                            sOutput = ProcessWordEnd(sOutput, "y", {8800, 8526}, False)
+                        End If
+
+                    End If
+                End If
+
+                '10	Check for words ending with 't' and replace with alternative ChrW$(8801) (ver 2.00 and above)
+                rule = 10
+                If rules(rule) Then
+                    If fontVersion < 5.0 Then
+                        sOutput = ProcessWordEnd(sOutput, "t", {8801}, False)
+                    Else
+                        If fontVersion >= 6 Then
+                            sOutput = ProcessWordEnd(sOutput, "t", {8801, 8580, 8600, 8613}, False)
+                        Else
+                            sOutput = ProcessWordEnd(sOutput, "t", {8801, 8580}, False)
+                        End If
+
+                    End If
+                End If
+
+                If Not fontVersion < 3.0 Then
+                    '20	Words ending with 'o' replaced with 'chr$(8225)' (ver 3.00 and above)
+                    rule = 20
+                    If rules(rule) Then
+                        If fontVersion < 5.0 Then
+                            sOutput = ProcessWordEnd(sOutput, "o", {8225}, False)
+                        Else
+                            If fontVersion >= 6 Then
+                                sOutput = ProcessWordEnd(sOutput, "o", {8225, 8706, 8602, 8614}, False)
+                            Else
+                                sOutput = ProcessWordEnd(sOutput, "o", {8225, 8706}, False)
+                            End If
+
+                        End If
+                    End If
+
+                    '21	Words ending with 'p' replaced with 'chr$(8240)' (ver 3.00 and above)
+                    rule = 21
+                    If rules(rule) Then
+                        If fontVersion >= 6 Then
+                            sOutput = ProcessWordEnd(sOutput, "p", {8240, 8603}, False)
+                        Else
+                            sOutput = ProcessWordEnd(sOutput, "p", {8240}, False)
+                        End If
+
+                    End If
+
+                    '22	Words ending with 'w' replaced with 'chr$(8249)' (ver 3.00 and above)
+                    rule = 22
+                    If rules(rule) Then
+                        If fontVersion >= 6 Then
+                            sOutput = ProcessWordEnd(sOutput, "w", {8249, 8604}, False)
+                        Else
+                            sOutput = ProcessWordEnd(sOutput, "w", {8249}, False)
+                        End If
+
+                    End If
+
+                    '19	Words ending with 'e' replaced with 'chr$(8224)' (ver 3.00 and above)
+                    If Not fontVersion < 4.0 Then
+                        '23	Words ending with 'e' replaced with 'chr$(8224)' or chr$(8730) or chr$(8224) at random (ver 4.00 and above)
+                        '' From Alan: "8730 was turning in to a ‘V’ so we changed to 8804"
+                        rule = 23
+                        If rules(rule) Then
+                            If fontVersion >= 6 Then
+                                sOutput = ProcessWordEnd(sOutput, "e", {8224, 8804, 8721, 8601, 8606, 8607}, False)
+                            Else
+                                sOutput = ProcessWordEnd(sOutput, "e", {8224, 8804, 8721}, False)
+                            End If
+
+                        End If
+
+                    Else
+                        rule = 19
+                        If rules(rule) Then
+                            sOutput = ProcessWordEnd(sOutput, "e", {8224}, False)
+                        End If
+                    End If  ' v4.00
+                End If      ' v3.00
+            End If          ' v2.00
+
+            '13	Check for and replace 'on', 'or', 'os', 'th', 'ff', 'gg', 'll', 'mm', 'nn', 'pp', 'rr', 'ss', 'tt' and replace with alternatives ('th' has 3 random choices).
+            rule = 13
+            If rules(rule) Then
+                If fontVersion >= 6 Then
+                    sOutput = ProcessPairs(sOutput, "on", {9557, 1028, 1029})
+                    sOutput = ProcessPairs(sOutput, "or", {9571, 1030, 1031})
+                    sOutput = ProcessPairs(sOutput, "os", {9553, 1032, 1033})
+                    sOutput = ProcessPairs(sOutput, "th", {8596, 9650, 9660, 1108, 1109, 1110})
+                    sOutput = ProcessPairs(sOutput, "ff", {9565, 1036, 1038})
+                    sOutput = ProcessPairs(sOutput, "gg", {9564, 1039, 1040})
+                    sOutput = ProcessPairs(sOutput, "ll", {9563, 1041, 1042})
+                    sOutput = ProcessPairs(sOutput, "mm", {9488, 1043, 1044})
+                    sOutput = ProcessPairs(sOutput, "nn", {9492, 1045, 1046})
+                    sOutput = ProcessPairs(sOutput, "pp", {9524, 1047, 1048})
+                    sOutput = ProcessPairs(sOutput, "rr", {9516, 1049, 1050})
+                    sOutput = ProcessPairs(sOutput, "ss", {9500, 1051, 1052})
+                    sOutput = ProcessPairs(sOutput, "tt", {9472, 1053, 1054})
+                    ' These letter pairs only exist in V6 onwards - PS
+                    sOutput = ProcessPairs(sOutput, "of", {7971, 7972})
+                    sOutput = ProcessPairs(sOutput, "ot", {7973, 7974})
+                    sOutput = ProcessPairs(sOutput, "ou", {7975, 7976})
+                    sOutput = ProcessPairs(sOutput, "ve", {7977, 7978})
+                    sOutput = ProcessPairs(sOutput, "wa", {7979, 7980})
+                    sOutput = ProcessPairs(sOutput, "wh", {7981, 7982})
+                Else
+                    sOutput = ProcessPairs(sOutput, "on", {9557})
+                    sOutput = ProcessPairs(sOutput, "or", {9571})
+                    sOutput = ProcessPairs(sOutput, "os", {9553})
+                    sOutput = ProcessPairs(sOutput, "th", {8596, 9650, 9660})
+                    sOutput = ProcessPairs(sOutput, "ff", {9565})
+                    sOutput = ProcessPairs(sOutput, "gg", {9564})
+                    sOutput = ProcessPairs(sOutput, "ll", {9563})
+                    sOutput = ProcessPairs(sOutput, "mm", {9488})
+                    sOutput = ProcessPairs(sOutput, "nn", {9492})
+                    sOutput = ProcessPairs(sOutput, "pp", {9524})
+                    sOutput = ProcessPairs(sOutput, "rr", {9516})
+                    sOutput = ProcessPairs(sOutput, "ss", {9500})
+                    sOutput = ProcessPairs(sOutput, "tt", {9472})
+                End If
+            End If
+
+            '14	Double small letters (not covered above) the second letter is changed
+            rule = 14
+            If rules(rule) Then
+                If fontVersion >= 6 Then
+                    sOutput = ProcessSecondOfPair(sOutput, "a", {9532, 9567, 9566, 1055, 1056, 1057})
+                    sOutput = ProcessSecondOfPair(sOutput, "b", {9562, 1058})
+                    sOutput = ProcessSecondOfPair(sOutput, "c", {9556, 9577, 1059, 1060})
+                    sOutput = ProcessSecondOfPair(sOutput, "d", {9568, 9574, 1061, 1062})
+                    sOutput = ProcessSecondOfPair(sOutput, "e", {9552, 9580, 9575, 1063, 1064, 1065})
+                    sOutput = ProcessSecondOfPair(sOutput, "h", {9554, 9560, 1070, 1071})
+                    sOutput = ProcessSecondOfPair(sOutput, "i", {9555, 9578, 9579, 1072, 1073, 1074})
+                    sOutput = ProcessSecondOfPair(sOutput, "j", {9496, 1075})
+                    sOutput = ProcessSecondOfPair(sOutput, "k", {9484, 1076})
+                    sOutput = ProcessSecondOfPair(sOutput, "u", {9668, 1096, 1097})
+                    sOutput = ProcessSecondOfPair(sOutput, "v", {8597, 1098})
+                    sOutput = ProcessSecondOfPair(sOutput, "w", {9644, 8252, 1099, 1100})
+                    sOutput = ProcessSecondOfPair(sOutput, "x", {8616, 1101})
+                    sOutput = ProcessSecondOfPair(sOutput, "y", {8593, 8595, 1102, 1103})
+                    sOutput = ProcessSecondOfPair(sOutput, "z", {8594, 1105})
+                Else
+                    sOutput = ProcessSecondOfPair(sOutput, "a", {9532, 9567, 9566})
+                    sOutput = ProcessSecondOfPair(sOutput, "b", {9562})
+                    sOutput = ProcessSecondOfPair(sOutput, "c", {9556, 9577})
+                    sOutput = ProcessSecondOfPair(sOutput, "d", {9568, 9574})
+                    sOutput = ProcessSecondOfPair(sOutput, "e", {9552, 9580, 9575})
+                    sOutput = ProcessSecondOfPair(sOutput, "h", {9554, 9560})
+                    sOutput = ProcessSecondOfPair(sOutput, "i", {9555, 9578, 9579})
+                    sOutput = ProcessSecondOfPair(sOutput, "j", {9496})
+                    sOutput = ProcessSecondOfPair(sOutput, "k", {9484})
+                    sOutput = ProcessSecondOfPair(sOutput, "u", {9668})
+                    sOutput = ProcessSecondOfPair(sOutput, "v", {8597})
+                    sOutput = ProcessSecondOfPair(sOutput, "w", {9644, 8252})
+                    sOutput = ProcessSecondOfPair(sOutput, "x", {8616})
+                    sOutput = ProcessSecondOfPair(sOutput, "y", {8593, 8595})
+                    sOutput = ProcessSecondOfPair(sOutput, "z", {8594})
+                End If
+
+            End If
+
+            '15	Check for 'oo' and replace with alternative. (Don't worry that this may miss some of the above pairs)
+            rule = 15
+            If rules(rule) Then
+                If fontVersion >= 6 Then
+                    sOutput = ProcessPairs(sOutput, "oo", {9559, 1034, 1035})
+                Else
+                    sOutput = ProcessPairs(sOutput, "oo", {9559})
+                End If
+
+            End If
+
+            '16	Replace all remaining individual letters at random based on number present (e.g. there is standard 'e' plus 3 alternatives)
+            rule = 16
+            If rules(rule) Then
+                sOutput = ProcessAllSingleLetters(sOutput)
+            End If
+
+            If Not fontVersion < 2.0 Then
+                '17	Check for double numbers, replace the second number with an alternative (ver 2.00 and above)
+                rule = 17
+                If rules(rule) Then
+
+                    If fontVersion >= 6.0 Then
+                        sOutput = ProcessNumberTriples(sOutput, "0", {48, 8359, 1111})
+                        sOutput = ProcessNumberTriples(sOutput, "1", {49, 8453, 1112})
+                        sOutput = ProcessNumberTriples(sOutput, "2", {50, 8470, 1113})
+                        sOutput = ProcessNumberTriples(sOutput, "3", {51, 8532, 1114})
+                        sOutput = ProcessNumberTriples(sOutput, "4", {52, 8539, 1115})
+                        sOutput = ProcessNumberTriples(sOutput, "5", {53, 8540, 1116})
+                        sOutput = ProcessNumberTriples(sOutput, "6", {54, 8541, 1118})
+                        sOutput = ProcessNumberTriples(sOutput, "7", {55, 8542, 1119})
+                        sOutput = ProcessNumberTriples(sOutput, "8", {56, 8710, 1168})
+                        sOutput = ProcessNumberTriples(sOutput, "9", {57, 8725, 1169})
+                    End If
+
+                    If fontVersion >= 6.0 Then
+                        sOutput = ProcessNumberPairs(sOutput, "0", {48, 8359, 1111}, True)
+                        sOutput = ProcessNumberPairs(sOutput, "1", {49, 8453, 1112}, True)
+                        sOutput = ProcessNumberPairs(sOutput, "2", {50, 8470, 1113}, True)
+                        sOutput = ProcessNumberPairs(sOutput, "3", {51, 8532, 1114}, True)
+                        sOutput = ProcessNumberPairs(sOutput, "4", {52, 8539, 1115}, True)
+                        sOutput = ProcessNumberPairs(sOutput, "5", {53, 8540, 1116}, True)
+                        sOutput = ProcessNumberPairs(sOutput, "6", {54, 8541, 1118}, True)
+                        sOutput = ProcessNumberPairs(sOutput, "7", {55, 8542, 1119}, True)
+                        sOutput = ProcessNumberPairs(sOutput, "8", {56, 8710, 1168}, True)
+                        sOutput = ProcessNumberPairs(sOutput, "9", {57, 8725, 1169}, True)
+                    Else
+                        sOutput = ProcessNumberPairs(sOutput, "0", {48, 8359})
+                        sOutput = ProcessNumberPairs(sOutput, "1", {49, 8453})
+                        sOutput = ProcessNumberPairs(sOutput, "2", {50, 8470})
+                        sOutput = ProcessNumberPairs(sOutput, "3", {51, 8532})
+                        sOutput = ProcessNumberPairs(sOutput, "4", {52, 8539})
+                        sOutput = ProcessNumberPairs(sOutput, "5", {53, 8540})
+                        sOutput = ProcessNumberPairs(sOutput, "6", {54, 8541})
+                        sOutput = ProcessNumberPairs(sOutput, "7", {55, 8542})
+                        sOutput = ProcessNumberPairs(sOutput, "8", {56, 8710})
+                        sOutput = ProcessNumberPairs(sOutput, "9", {57, 8725})
+                    End If
+
+                End If
+
+                '18	Replace all remaining numbers on a random basis with alternatives (ver 2.00 and above)
+                rule = 18
+                If rules(rule) Then
+                    sOutput = ProcessAllSingleNumbers(sOutput)
+                End If
+            End If ' v2.00
+
+            rule = 24
+            If rules(rule) Then
+                sOutput = DeDuplicate(sOutput)
+            End If
+
+            If Not fontVersion < 3.0 Then
+                rule = 25
+                If rules(rule) Then
+                    If CrossoutFrequency > 0 Then
+                        sOutput = CrossingsOut(sOutput)
+                    End If
+                End If
+            End If
+        Catch ex As Exception
+            sOutput = "Oops.. something went wrong in rule " & rule.ToString() & ": " & ex.Message & vbCrLf & sOutput
+        End Try
+        Return sOutput
+    End Function
+
+#If DebugVersion Then
+    Private Function GenerateChars() As String
+        Dim sb As New StringBuilder()
+        sb.AppendLine("Font name: " & fontName & " version: " & fontVersion.ToString("0.00"))
+        sb.AppendLine("A B C D E F G H I J K L M N O P Q R S T U V W X Y Z")
+        sb.AppendLine("0" & ChrW(8359) & " 1" & ChrW(8453) & " 2" & ChrW(8470) & " 3" & ChrW(8532) & " 4" & ChrW(8539) & " 5" & ChrW(8540) & " 6" & ChrW(8541) & " 7" & ChrW(8542) & " 8" & ChrW(8710) & " 9" & ChrW(8725))
+        sb.AppendLine("Anchors: " & ChrW(9617) & " " & ChrW(9618) & " " & ChrW(9619))
+        sb.AppendLine("Endstrokes: " & ChrW(9474) & " " & ChrW(9508))
+        sb.AppendLine("Char / Alt1 / Alt2 / Alt3 / Start1 / Start2 / End1 / End2 / Double1")
+        sb.AppendLine("a / " & ChrW(9532) & " / " & ChrW(9567) & " / " & ChrW(9566) & " / / / / /")
+        sb.AppendLine("b / " & ChrW(9562) & " / / / / / / /")
+        sb.AppendLine("c / " & ChrW(9556) & " / " & ChrW(9577) & " / / / / / /")
+        sb.AppendLine("d / " & ChrW(9574) & " / " & ChrW(9568) & " / / / / / /")
+        sb.AppendLine("e / " & ChrW(9552) & " / " & ChrW(9580) & " / " & ChrW(9575) & " / / / " & ChrW(8224) & " / " & ChrW(8721) & " / " & ChrW(8804) & " /")
+        sb.AppendLine("f / " & ChrW(9576) & " / " & ChrW(9572) & " / / / / / /" & ChrW(9565))
+        sb.AppendLine("g / " & ChrW(9573) & " / " & ChrW(9561) & " / / / / " & ChrW(8776) & " / " & ChrW(8525) & " /" & ChrW(9564))
+        sb.AppendLine("h / " & ChrW(9560) & " / " & ChrW(9554) & " / / / / / /")
+        sb.AppendLine("i / " & ChrW(9555) & " / " & ChrW(9579) & " / " & ChrW(9578) & " / / / / /")
+        sb.AppendLine("j / " & ChrW(9496) & " / / / / / / /")
+        sb.AppendLine("k / " & ChrW(9484) & " / / / / / / /")
+        sb.AppendLine("l / " & ChrW(9608) & " / " & ChrW(9604) & " / / / / / / " & ChrW(9563))
+        sb.AppendLine("m / " & ChrW(9612) & " / " & ChrW(9616) & " / / " & ChrW(8592) & " / / / / " & ChrW(9488))
+        sb.AppendLine("n / " & ChrW(9600) & " / " & ChrW(9787) & " / " & ChrW(8471) & " / " & ChrW(8735) & " / / / / " & ChrW(9492))
+        sb.AppendLine("o / " & ChrW(9829) & " / " & ChrW(9830) & " / / / / " & ChrW(8225) & " / " & ChrW(8706) & " /")
+        sb.AppendLine("p / " & ChrW(9827) & " / " & ChrW(9824) & " / / / / " & ChrW(8240) & " / / " & ChrW(9524))
+        sb.AppendLine("q / / / / / / / /")
+        sb.AppendLine("r / " & ChrW(9688) & " / " & ChrW(9675) & " / / " & ChrW(9569) & " / " & Chr(167) & " / / / " & ChrW(9516))
+        sb.AppendLine("s / " & ChrW(9689) & " / " & ChrW(9794) & " / " & ChrW(9792) & " / " & ChrW(9570) & " / " & ChrW(9558) & " / " & ChrW(8486) & " / " & ChrW(8494) & " / " & ChrW(9500))
+        sb.AppendLine("t / " & ChrW(9834) & " / " & ChrW(9835) & " / " & ChrW(9788) & " / / / " & ChrW(8801) & " / " & ChrW(8580) & " / " & ChrW(9472))
+        sb.AppendLine("u / " & ChrW(9658) & " / " & ChrW(9668) & " / / / / / /")
+        sb.AppendLine("v / " & ChrW(8597) & " / / / / / / /")
+        sb.AppendLine("w / " & ChrW(9644) & " / " & ChrW(8252) & " / / / / " & ChrW(8249) & " / /")
+        sb.AppendLine("x / " & ChrW(8616) & " / / / " & ChrW(8250) & " / / / /")
+        sb.AppendLine("y / " & ChrW(8593) & " / " & ChrW(8595) & " / / / / " & ChrW(8800) & " / " & ChrW(8526) & " /")
+        sb.AppendLine("z / " & ChrW(8594) & " / / / / / / /")
+        sb.AppendLine("on: " & ChrW(9557) & " or: " & ChrW(9571) & " os: " & ChrW(9553) & " oo: " & ChrW(9559))
+        sb.AppendLine("th: " & ChrW(8596) & " / " & ChrW(9650) & " / " & ChrW(9660))
+        sb.AppendLine("I:  " & ChrW(8734) & " / " & ChrW(8747) & " / " & ChrW(8745) & " / " & ChrW(8744))
+        sb.AppendLine("! "" £ $ % ^ & * ( ) - + = : ; ' @ # [ ] , . / \ € ~")
+        Return sb.ToString() & vbCrLf & vbCrLf & vbCrLf
+    End Function
+#End If
+
+    Private Function DeDuplicate(ByVal sInput As String) As String
+        '' A final attempt to ensure no identical glyph pairs remain.  It searches sequentially through the text to find pairs; if found, it will try repeatedly to find a random alternative glyph that is different
+        Const retrymax = 10   '' up to a maximum of 10 times; then it gives up on this duplicate and moves on to the next
+        For i As Integer = 1 To sInput.Length - 1
+            Dim retries As Integer = 0
+            Dim newchar As String = sInput.Substring(i, 1)
+            Dim lastchar As String = sInput.Substring(i - 1, 1)
+            If String.Compare(newchar, lastchar, 0) = 0 Then
+                Dim dupchar As String = Descriptalize(newchar)
+                If dupchar.Length > 0 Then
+                    While newchar = sInput.Substring(i - 1, 1) And retries < retrymax
+                        retries += 1
+                        newchar = ProcessAllSingleNumbers(ProcessAllSingleLetters(dupchar))
+                    End While
+                    If retries < retrymax Then
+                        Mid(sInput, i, 1) = newchar
+                    End If
+                End If
+            End If
+        Next
+        Return sInput
+    End Function
+
+#Region "Anchors"
+    Private Function ProcessAnchor(ByVal sInput As String, letter As Integer) As String
+        Return ProcessAnyAnchor(sInput, "(\s|\(|\)|\'|\-|\"")" & Chr(letter + Asc("a")), letter, ConfigAnchors(letter))
+    End Function
+
+    Private Function ProcessAnchorAfterCapital(ByVal sInput As String, letter As Integer) As String
+        Return ProcessAnyAnchor(sInput, "[A-Z]" & Chr(letter + Asc("a")), letter, ConfigAnchorsAfterCaps(letter))
+    End Function
+
+    Private Function ProcessAnyAnchor(ByVal sInput As String, find As String, letter As Integer, letterconfig As String) As String
+        If letterconfig = "0" Then '' No anchor required according to config file
+            Return sInput
+        End If
+        If letterconfig = "2" Then  '' Randomise anchor; only use the anchor 50% of the time
+            FiftyPercent = True
+        Else
+            FiftyPercent = False    '' Always insert an anchor for this letter
+        End If
+        replaceoptions = AnchorChars
+        Dim MatchEval As New MatchEvaluator(AddressOf ReplaceAnchor)
+        Return Regex.Replace(sInput, find, MatchEval, RegexOptions.Multiline)  '' we use Regular Expressions to do the matching, with a custom routine invoked for the actual replacement
+    End Function
+
+    Private Function ReplaceAnchor(ByVal m As Match) As String
+        If FiftyPercent Then
+            If Rnd() < 0.5 Then
+                Return m.ToString()
+            End If
+        End If
+        Dim selchar As Integer = replaceoptions(MyRandom.Next(0, replaceoptions.Length))
+        If selchar < 256 Then
+            Return m.ToString().Substring(0, 1) & Chr(selchar) & m.ToString().Substring(1)
+        End If
+        Return m.ToString().Substring(0, 1) & ChrW(selchar) & m.ToString().Substring(1)
+    End Function
+#End Region
+
+#Region "EndStrokes"
+    Private Function ProcessEndStroke(ByVal sInput As String, letter As Integer) As String
+        If ConfigEndStrokes(letter) = "0" Then '' No anchor required according to config file
+            Return sInput
+        End If
+        If ConfigEndStrokes(letter) = "2" Then
+            FiftyPercent = True
+        Else
+            FiftyPercent = False
+        End If
+        replaceoptions = EndstrokeChars
+        Dim MatchEval As New MatchEvaluator(AddressOf ReplaceEndStrokes)
+
+        Return Regex.Replace(sInput, Chr(letter + Asc("a")) & "(\s|$)", MatchEval, RegexOptions.Multiline)
+    End Function
+
+    Private Function ReplaceEndStrokes(ByVal m As Match) As String
+        If FiftyPercent Then
+            If Rnd() < 0.5 Then
+                Return m.ToString()
+            End If
+        End If
+        Dim selchar As Integer = replaceoptions(MyRandom.Next(0, replaceoptions.Length))
+        If selchar < 256 Then
+            Return m.ToString().Substring(0, 1) & Chr(selchar) & m.ToString().Substring(1)
+        End If
+        Return m.ToString().Substring(0, 1) & ChrW(selchar) & m.ToString().Substring(1)
+    End Function
+#End Region
+
+    Private Function CrossingsOut(ByVal sInput As String) As String
+        Dim sOutput As String = String.Empty
+        Dim words As String() = sInput.Split(" ")
+        Dim iCounter As Integer = 0
+        Dim bReplaced As Boolean = False
+        Randomize(Now.Millisecond)
+        For w As Integer = 0 To words.Length - 1
+            Dim ThisWord As String = words(w)
+            If Len(ThisWord) < 6 And Len(ThisWord) > 0 Then
+                If Rnd(w) < 1 / CrossoutFrequency Then
+                    Dim badword As String = ThisWord
+                    Dim newchar As String = Chr(MyRandom.Next(Asc("a"), Asc("z"))) '' get a new random character
+                    Dim i As Integer = 0
+                    While (Not Mid(badword, MyRandom.Next(1, badword.Length), 1) = newchar) And (i < 3) '' while the existing = new, loop    
+                        newchar = Chr(MyRandom.Next(Asc("a"), Asc("z")))                                '' and try again
+                        i += 1
+                    End While
+                    Mid(badword, MyRandom.Next(1, badword.Length), 1) = newchar    '' replace random character
+                    ''words(w) = New String(ChrW(CrossoutChars(Len(ThisWord) - 1)), Len(ThisWord)) & badword & " " & ThisWord  '' fix Feb 2021
+                    words(w) = New String(ChrW(CrossoutChars(Len(ThisWord) - 1)), 1) & badword & " " & ThisWord                '' fix Feb 2021
+
+                    bReplaced = True
+                End If
+            End If
+        Next
+        If bReplaced Then
+            Return Join(words, " ")
+        End If
+
+        Return sInput
+    End Function
+
+    Private Function ProcessAllSingleLetters(ByVal sInput As String) As String
+
+        Dim sOutput As String = sInput
+
+        If fontVersion >= 6 Then
+            sOutput = ProcessSingleLetter(sOutput, "a", {97, 9532, 9567, 9566, 1055, 1056, 1057})
+            sOutput = ProcessSingleLetter(sOutput, "b", {98, 9562, 1058})
+            sOutput = ProcessSingleLetter(sOutput, "c", {99, 9556, 9577, 1059, 1060})
+            sOutput = ProcessSingleLetter(sOutput, "d", {100, 9568, 9574, 1061, 1062})
+        Else
+            sOutput = ProcessSingleLetter(sOutput, "a", {97, 9532, 9567, 9566})
+            sOutput = ProcessSingleLetter(sOutput, "b", {98, 9562})
+            sOutput = ProcessSingleLetter(sOutput, "c", {99, 9556, 9577})
+            sOutput = ProcessSingleLetter(sOutput, "d", {100, 9568, 9574})
+        End If
+
+        If fontVersion < 4.0 Then
+            sOutput = ProcessSingleLetter(sOutput, "e", {101, 9552, 9580, 9575})
+        Else
+            If fontVersion >= 6 Then
+                sOutput = ProcessSingleLetter(sOutput, "e", {101, 9552, 9580, 9575, 1063, 1064, 1065})
+            Else
+                sOutput = ProcessSingleLetter(sOutput, "e", {101, 9552, 9580, 9575})
+            End If
+        End If
+
+        If fontVersion >= 6 Then
+            sOutput = ProcessSingleLetter(sOutput, "f", {102, 9572, 9576, 1066, 1067})
+            sOutput = ProcessSingleLetter(sOutput, "g", {103, 9561, 9573, 1068, 1069})
+            sOutput = ProcessSingleLetter(sOutput, "h", {104, 9554, 9560, 1070, 1071})
+            sOutput = ProcessSingleLetter(sOutput, "i", {105, 9555, 9578, 9579, 1072, 1073, 1074})
+            sOutput = ProcessSingleLetter(sOutput, "j", {106, 9496, 1075})
+            sOutput = ProcessSingleLetter(sOutput, "k", {107, 9484, 1076})
+            sOutput = ProcessSingleLetter(sOutput, "l", {108, 9604, 9608, 1077, 1078})
+            sOutput = ProcessSingleLetter(sOutput, "m", {109, 9612, 9616, 1079, 1080})
+        Else
+            sOutput = ProcessSingleLetter(sOutput, "f", {102, 9572, 9576})
+            sOutput = ProcessSingleLetter(sOutput, "g", {103, 9561, 9573})
+            sOutput = ProcessSingleLetter(sOutput, "h", {104, 9554, 9560})
+            sOutput = ProcessSingleLetter(sOutput, "i", {105, 9555, 9578, 9579})
+            sOutput = ProcessSingleLetter(sOutput, "j", {106, 9496})
+            sOutput = ProcessSingleLetter(sOutput, "k", {107, 9484})
+            sOutput = ProcessSingleLetter(sOutput, "l", {108, 9604, 9608})
+            sOutput = ProcessSingleLetter(sOutput, "m", {109, 9612, 9616})
+        End If
+
+        If fontVersion < 5.0 Then
+            sOutput = ProcessSingleLetter(sOutput, "n", {110, 9600, 9787})
+        Else
+            If fontVersion >= 6 Then
+                sOutput = ProcessSingleLetter(sOutput, "n", {110, 8471, 9600, 9787, 1081, 1082})
+            Else
+                sOutput = ProcessSingleLetter(sOutput, "n", {110, 8471, 9600, 9787})
+            End If
+        End If
+
+        If fontVersion >= 6 Then
+            sOutput = ProcessSingleLetter(sOutput, "o", {111, 9829, 9830, 1083, 1084})
+            sOutput = ProcessSingleLetter(sOutput, "p", {112, 9824, 9827, 1085, 1086})
+            sOutput = ProcessSingleLetter(sOutput, "r", {114, 9675, 9688, 1088, 1089})
+            sOutput = ProcessSingleLetter(sOutput, "s", {115, 9689, 9792, 9794, 1090, 1091, 1092})
+            sOutput = ProcessSingleLetter(sOutput, "t", {116, 9788, 9834, 9835, 1093, 1094, 1095})
+            sOutput = ProcessSingleLetter(sOutput, "u", {117, 9658, 9668, 1096, 1097})
+            sOutput = ProcessSingleLetter(sOutput, "v", {118, 8597, 1098})
+            sOutput = ProcessSingleLetter(sOutput, "w", {119, 9644, 8252, 1099, 1100})
+            sOutput = ProcessSingleLetter(sOutput, "x", {120, 8616, 1101})
+            sOutput = ProcessSingleLetter(sOutput, "y", {121, 8593, 8595, 1102, 1103})
+            sOutput = ProcessSingleLetter(sOutput, "z", {122, 8594, 1105})
+        Else
+            sOutput = ProcessSingleLetter(sOutput, "o", {111, 9829, 9830})
+            sOutput = ProcessSingleLetter(sOutput, "p", {112, 9824, 9827})
+            sOutput = ProcessSingleLetter(sOutput, "r", {114, 9675, 9688})
+            sOutput = ProcessSingleLetter(sOutput, "s", {115, 9689, 9792, 9794})
+            sOutput = ProcessSingleLetter(sOutput, "t", {116, 9788, 9834, 9835})
+            sOutput = ProcessSingleLetter(sOutput, "u", {117, 9658, 9668})
+            sOutput = ProcessSingleLetter(sOutput, "v", {118, 8597})
+            sOutput = ProcessSingleLetter(sOutput, "w", {119, 9644, 8252})
+            sOutput = ProcessSingleLetter(sOutput, "x", {120, 8616})
+            sOutput = ProcessSingleLetter(sOutput, "y", {121, 8593, 8595})
+            sOutput = ProcessSingleLetter(sOutput, "z", {122, 8594})
+        End If
+
+        If Not fontVersion < 5.1 Then
+            If fontVersion >= 6 Then
+                sOutput = ProcessSingleLetter(sOutput, "I", {73, 8745, 8744, 7937})
+            Else
+                sOutput = ProcessSingleLetter(sOutput, "I", {73, 8745, 8744})
+            End If
+
+        End If
+
+        ' Added capital letter processing for V6
+        If fontVersion >= 6 Then
+            sOutput = ProcessSingleLetter(sOutput, "A", {65, 8615, 8630, 8617})
+            sOutput = ProcessSingleLetter(sOutput, "B", {66, 8618})
+            sOutput = ProcessSingleLetter(sOutput, "C", {67, 8619, 8620})
+            sOutput = ProcessSingleLetter(sOutput, "D", {68, 8621, 8622})
+            sOutput = ProcessSingleLetter(sOutput, "E", {69, 8623, 8624, 8625})
+            sOutput = ProcessSingleLetter(sOutput, "F", {70, 8626, 8627})
+            sOutput = ProcessSingleLetter(sOutput, "G", {71, 8628, 8629})
+            sOutput = ProcessSingleLetter(sOutput, "H", {72, 8362, 7936})
+            sOutput = ProcessSingleLetter(sOutput, "J", {74, 7938})
+            sOutput = ProcessSingleLetter(sOutput, "K", {75, 7939})
+            sOutput = ProcessSingleLetter(sOutput, "L", {76, 7940, 7941})
+            sOutput = ProcessSingleLetter(sOutput, "M", {77, 7942, 7943})
+            sOutput = ProcessSingleLetter(sOutput, "N", {78, 7944, 7945})
+            sOutput = ProcessSingleLetter(sOutput, "O", {79, 7946, 7947})
+            sOutput = ProcessSingleLetter(sOutput, "P", {80, 7948, 7949})
+            'sOutput = ProcessSingleLetter(sOutput, "Q", {81}) '' Not sure why but this isnt in the list... Will ask andrew
+            sOutput = ProcessSingleLetter(sOutput, "R", {82, 7950, 7951})
+            sOutput = ProcessSingleLetter(sOutput, "S", {83, 7952, 7953, 7954})
+            sOutput = ProcessSingleLetter(sOutput, "T", {84, 7955, 7956, 7957})
+            sOutput = ProcessSingleLetter(sOutput, "U", {85, 7960, 7961})
+            sOutput = ProcessSingleLetter(sOutput, "V", {86, 7962})
+            sOutput = ProcessSingleLetter(sOutput, "W", {87, 7963})
+            sOutput = ProcessSingleLetter(sOutput, "X", {88, 7964, 7965})
+            sOutput = ProcessSingleLetter(sOutput, "Y", {89, 7968})
+            sOutput = ProcessSingleLetter(sOutput, "Z", {90, 7969, 7970})
+        End If
+
+        ' Added special character processing for V6
+        If fontVersion >= 6 Then
+            'sOutput = ProcessSingleLetter(sOutput, " ", {32, 7983, 7984}) ' word wrap problems have caused this function to be moved to its own special subroutine
+            sOutput = ProcessSingleLetter(sOutput, "\!", {33, 7985, 7986})
+            sOutput = ProcessSingleLetter(sOutput, "'", {39, 7987, 7988})
+            sOutput = ProcessSingleLetter(sOutput, """", {34, 7989, 7990}) ' << This could be fun with regex...
+            sOutput = ProcessSingleLetter(sOutput, ",", {44, 7991, 7992, 7993})
+            sOutput = ProcessSingleLetter(sOutput, "\.", {46, 7994, 7995, 7996})
+            sOutput = ProcessSingleLetter(sOutput, "#", {35, 7997, 7998})
+            sOutput = ProcessSingleLetter(sOutput, "\$", {36, 7999, 8000})
+            sOutput = ProcessSingleLetter(sOutput, "%", {37, 8001})
+            sOutput = ProcessSingleLetter(sOutput, "&", {38, 8002, 8003})
+            sOutput = ProcessSingleLetter(sOutput, "\(", {40, 8004})
+            sOutput = ProcessSingleLetter(sOutput, "\)", {41, 8005})
+            sOutput = ProcessSingleLetter(sOutput, "\*", {42, 8008}) ' << and this one
+            sOutput = ProcessSingleLetter(sOutput, "-", {45, 8009})
+            sOutput = ProcessSingleLetter(sOutput, "/", {47, 8010})
+            sOutput = ProcessSingleLetter(sOutput, ":", {58, 8011})
+            sOutput = ProcessSingleLetter(sOutput, ";", {59, 8012, 8013})
+            sOutput = ProcessSingleLetter(sOutput, "\?", {63, 8016, 8017})
+            sOutput = ProcessSingleLetter(sOutput, "@", {64, 8018, 8019})
+            sOutput = ProcessSingleLetter(sOutput, "\\", {92, 8020})
+            sOutput = ProcessSingleLetter(sOutput, "£", {163, 8021, 8022})
+            sOutput = ProcessSingleLetter(sOutput, "€", {128, 8023, 8025})
+        End If
+
+        ' process space characters for V6 fonts and above
+        If fontVersion >= 6 Then
+            ProcessSpaceCharacter(sOutput, " ", {32, 7983, 7984})
+        End If
+
+        Return sOutput
+    End Function
+
+    Private Function ProcessAllSingleNumbers(sInput As String) As String
+        Dim sOutput As String = sInput
+        If Not fontVersion < 2 Then
+            If fontVersion > 6 Then
+                sOutput = ProcessSingleLetter(sOutput, "0", {48, 8359, 1111})
+                sOutput = ProcessSingleLetter(sOutput, "1", {49, 8453, 1112})
+                sOutput = ProcessSingleLetter(sOutput, "2", {50, 8470, 1113})
+                sOutput = ProcessSingleLetter(sOutput, "3", {51, 8532, 1114})
+                sOutput = ProcessSingleLetter(sOutput, "4", {52, 8539, 1115})
+                sOutput = ProcessSingleLetter(sOutput, "5", {53, 8540, 1116})
+                sOutput = ProcessSingleLetter(sOutput, "6", {54, 8541, 1118})
+                sOutput = ProcessSingleLetter(sOutput, "7", {55, 8542, 1119})
+                sOutput = ProcessSingleLetter(sOutput, "8", {56, 8710, 1168})
+                sOutput = ProcessSingleLetter(sOutput, "9", {57, 8725, 1169})
+            Else
+                sOutput = ProcessSingleLetter(sOutput, "0", {48, 8359})
+                sOutput = ProcessSingleLetter(sOutput, "1", {49, 8453})
+                sOutput = ProcessSingleLetter(sOutput, "2", {50, 8470})
+                sOutput = ProcessSingleLetter(sOutput, "3", {51, 8532})
+                sOutput = ProcessSingleLetter(sOutput, "4", {52, 8539})
+                sOutput = ProcessSingleLetter(sOutput, "5", {53, 8540})
+                sOutput = ProcessSingleLetter(sOutput, "6", {54, 8541})
+                sOutput = ProcessSingleLetter(sOutput, "7", {55, 8542})
+                sOutput = ProcessSingleLetter(sOutput, "8", {56, 8710})
+                sOutput = ProcessSingleLetter(sOutput, "9", {57, 8725})
+            End If
+        End If
+        Return sOutput
+    End Function
+
+    Private Function ProcessSecondOfPair(ByVal sInput As String, letter As String, chars As Integer()) As String
+        Dim MatchEval As New MatchEvaluator(AddressOf Replace2ndOfPair)
+        replaceoptions = chars
+        Return Regex.Replace(sInput, letter & letter, MatchEval, RegexOptions.Multiline)
+    End Function
+
+    Private Function ProcessSingleLetter(ByVal sInput As String, letter As String, newchar As Integer()) As String
+        Return LoopAndReplaceRandom(sInput, letter, newchar)
+    End Function
+
+    Private Function ProcessSpaceCharacter(ByVal sInput As String, letter As String, newchar As Integer()) As String
+        Return LoopAndReplaceRandomSpaceSpecial(sInput, letter, newchar)
+    End Function
+
+    Private Function ProcessPairs(ByVal sInput As String, sPair As String, newchar As Integer()) As String
+        Return LoopAndReplaceRandom(sInput, sPair, newchar)
+    End Function
+
+    Private Function ProcessNumberPairs(ByVal sInput As String, sNumber As String, newchar As Integer()) As String
+        Return LoopAndReplaceToggle(sInput, sNumber & sNumber, newchar)
+    End Function
+
+    Private Function ProcessNumberPairs(ByVal sInput As String, sNumber As String, newchar As Integer(), HasTriples As Boolean) As String
+        Return LoopAndReplaceToggle(sInput, sNumber & sNumber, newchar, True)
+    End Function
+
+    Private Function ProcessNumberTriples(ByVal sInput As String, sNumber As String, newchar As Integer()) As String
+        Return LoopAndReplaceTriple(sInput, sNumber & sNumber & sNumber, newchar)
+    End Function
+
+    Private Function ProcessWordStart(ByVal sInput As String, sLetter As String, newchar As Integer(), includeanchor As Boolean) As String
+        '' NEGATIVE char values indicate to TOGGLE between rather than to randomise
+        Dim sOutput As String = String.Empty
+#If StringBuilder Then
+        Dim find As New StringBuilder("(\s" & sLetter & "|^" & sLetter)
+        For i As Integer = 0 To AnchorChars.Length - 1
+            find.Append("|\" & ChrW(AnchorChars(i)) & sLetter)
+        Next
+        find.Append(")")
+#Else
+        Dim find As String = "(\s" & sLetter & "|^" & sLetter
+        For i As Integer = 0 To AnchorChars.Length - 1
+            find &= "|\" & ChrW(AnchorChars(i)) & sLetter
+        Next
+        find &= ")"
+#End If
+        KeepStartChar = True
+        If newchar(0) > 0 Then ' randomise
+            sOutput = LoopAndReplaceRandom(sInput, find.ToString(), newchar)
+            KeepStartChar = False '' Turn off the keepstart flag
+            Return sOutput
+        End If
+        ' The code after this line would appear to not get used as the previous function will always return when the correct arguments have been supplied
+        ' Applied a debug stop here in case an instance occurs where it would have - check all usages of this function!
+        For i As Integer = 0 To newchar.Length - 1
+            newchar(i) = 0 - newchar(i)
+        Next
+        Return LoopAndReplaceAlternate(sInput, find.ToString(), newchar)
+    End Function
+
+    Private Function ProcessWordEnd(ByVal sInput As String, sLetter As String, newchar As Integer(), includeend As Boolean) As String
+        Dim sOutput As String = String.Empty
+#If StringBuilder Then
+        Dim find As New StringBuilder(sLetter & "(\s|$")
+        For i As Integer = 0 To EndstrokeChars.Length - 1
+            find.Append("|\" & ChrW(EndstrokeChars(i)))
+        Next
+        find.Append(")")
+#Else
+        Dim find As String = sLetter & "(\s|$"
+        For i As Integer = 0 To EndstrokeChars.Length - 1
+            find &= "|\" & ChrW(EndstrokeChars(i))
+        Next
+        find &= ")"
+#End If
+        ' for future readers of this code the regex expression built at this point is contained in the variable find
+        ' and looks like this "e(\s|$|\│|\┤)"
+        ' and means this search for e and (\s= find whitespace | OR $=end of string | OR \ not sure what this means | OR endstrokechar 1 │ | OR endstrokechar 2 ┤)
+
+        KeepEndChar = True
+        '' NEGATIVE char values indicate to TOGGLE between rather than to randomise
+        If newchar(0) > 0 Then
+            sOutput = LoopAndReplaceRandom(sInput, find.ToString(), newchar) ' "word end" includes punctuation
+            KeepEndChar = False '' Turn off the keepend flag
+            Return sOutput
+        End If
+
+        For i As Integer = 0 To newchar.Length - 1
+            newchar(i) = 0 - newchar(i)
+        Next
+        sOutput = LoopAndReplaceAlternate(sInput, find.ToString(), newchar)
+        KeepEndChar = False  '' Turn off the keepend flag
+        Return sOutput
+    End Function
+
+#Region "RegExpIterators"
+    Private Function LoopAndReplaceRandom(ByVal sInput As String, ByVal Find As String, ByVal Replace As Integer()) As String
+        Dim MatchEval As New MatchEvaluator(AddressOf ReplaceRandom)
+        replaceoptions = Replace
+        Return Regex.Replace(sInput, Find, MatchEval, RegexOptions.Multiline)
+    End Function
+
+    Private Function LoopAndReplaceRandomSpaceSpecial(ByVal sInput As String, ByVal Find As String, ByVal Replace As Integer()) As String
+        Dim MatchEval As New MatchEvaluator(AddressOf ReplaceRandomSpaceSpecial)
+        replaceoptions = Replace
+        Return Regex.Replace(sInput, Find, MatchEval, RegexOptions.Multiline)
+    End Function
+
+    Private Function LoopAndReplaceToggle(ByVal sInput As String, ByVal Find As String, ByVal Replace As Integer()) As String
+        If Not Replace.Length = 2 Then ' should never be allowed
+            If Replace(0) < 256 Then
+                sInput = Regex.Replace(sInput, Find, Chr(Replace(0)), RegexOptions.Multiline)
+            Else
+                sInput = Regex.Replace(sInput, Find, ChrW(Replace(0)), RegexOptions.Multiline)
+            End If
+        End If
+        Dim MatchEval As New MatchEvaluator(AddressOf ReplaceToggle)
+        replaceoptions = Replace
+        Return Regex.Replace(sInput, Find, MatchEval, RegexOptions.Multiline)
+    End Function
+
+    Private Function LoopAndReplaceToggle(ByVal sInput As String, ByVal Find As String, ByVal Replace As Integer(), HasTriples As Boolean) As String
+        If Not Replace.Length = 3 Then ' should never be allowed
+            If Replace(0) < 256 Then
+                sInput = Regex.Replace(sInput, Find, Chr(Replace(0)), RegexOptions.Multiline)
+            Else
+                sInput = Regex.Replace(sInput, Find, ChrW(Replace(0)), RegexOptions.Multiline)
+            End If
+        End If
+        Dim MatchEval As New MatchEvaluator(AddressOf ReplaceToggle)
+        replaceoptions = Replace
+        ThisHasTriples = HasTriples
+        Return Regex.Replace(sInput, Find, MatchEval, RegexOptions.Multiline)
+    End Function
+
+    Private Function LoopAndReplaceTriple(ByVal sInput As String, ByVal Find As String, ByVal Replace As Integer()) As String
+        If Not Replace.Length = 3 Then ' should never be allowed
+            If Replace(0) < 256 Then
+                sInput = Regex.Replace(sInput, Find, Chr(Replace(0)), RegexOptions.Multiline)
+            Else
+                sInput = Regex.Replace(sInput, Find, ChrW(Replace(0)), RegexOptions.Multiline)
+            End If
+        End If
+        Dim MatchEval As New MatchEvaluator(AddressOf ReplaceTriple)
+        replaceoptions = Replace
+        Return Regex.Replace(sInput, Find, MatchEval, RegexOptions.Multiline)
+    End Function
+
+    Private Function LoopAndReplaceAlternate(ByVal sInput As String, ByVal Find As String, ByVal Replace As Integer()) As String
+
+        If fontVersion >= 6 Then
+            If Replace.Length > 2 Then
+                ' nothing required in here, we are just skipping logic that doesnt apply to this font version
+            Else
+                If Not Replace.Length = 2 Then ' should never be allowed
+                    If Replace(0) < 256 Then
+                        sInput = Regex.Replace(sInput, Find, Chr(Replace(0)), RegexOptions.Multiline)
+                    Else
+                        sInput = Regex.Replace(sInput, Find, ChrW(Replace(0)), RegexOptions.Multiline)
+                    End If
+                End If
+            End If
+        Else
+            If Not Replace.Length = 2 Then ' should never be allowed
+                If Replace(0) < 256 Then
+                    sInput = Regex.Replace(sInput, Find, Chr(Replace(0)), RegexOptions.Multiline)
+                Else
+                    sInput = Regex.Replace(sInput, Find, ChrW(Replace(0)), RegexOptions.Multiline)
+                End If
+            End If
+        End If
+
+        Dim MatchEval As New MatchEvaluator(AddressOf ReplaceAlternate)
+        replaceoptions = Replace
+        Return Regex.Replace(sInput, Find, MatchEval, RegexOptions.Multiline)
+
+    End Function
+
+    Private Function ReplaceRandom(ByVal m As Match) As String
+        Dim sOutput As String = String.Empty
+
+        Randomize(Now.Ticks + randomiser)
+        randomiser = (randomiser + 1) Mod 8192
+        Dim selchar As Integer = replaceoptions(MyRandom.Next(0, replaceoptions.Length))
+        If KeepStartChar Then
+            If m.Length > 1 Then '' match may be only 1 character if matching with start-of-string or end-of-string
+                sOutput = m.ToString().Substring(0, 1)
+            End If
+        End If
+        If selchar < 256 Then
+            sOutput &= Chr(selchar)
+        Else
+            sOutput &= ChrW(selchar)
+        End If
+        If KeepEndChar Then
+            If m.Length > 1 Then '' match may be only 1 character if matching with start-of-string or end-of-string
+                sOutput &= m.ToString().Substring(m.ToString().Length - 1)
+            End If
+        End If
+        Return sOutput
+    End Function
+
+    Private Function ReplaceRandomSpaceSpecial(ByVal m As Match) As String
+        Dim sOutput As String = String.Empty
+
+        Randomize(Now.Ticks + randomiser)
+        randomiser = (randomiser + 1) Mod 8192
+        Dim selchar As Integer = replaceoptions(MyRandom.Next(0, replaceoptions.Length))
+        If KeepStartChar Then
+            If m.Length > 1 Then '' match may be only 1 character if matching with start-of-string or end-of-string
+                sOutput = m.ToString().Substring(0, 1)
+            End If
+        End If
+        If selchar < 256 Then
+            sOutput &= Chr(selchar)
+        Else
+            sOutput &= ChrW(selchar)
+        End If
+        If KeepEndChar Then
+            If m.Length > 1 Then '' match may be only 1 character if matching with start-of-string or end-of-string
+                sOutput &= m.ToString().Substring(m.ToString().Length - 1)
+            End If
+        End If
+        Return sOutput & ChrW(8203) ' This is a zero width space character to aid in word wrap functionality on text displays
+    End Function
+
+    Private Function Replace2ndOfPair(ByVal m As Match) As String
+        Dim sOutput As String = String.Empty
+
+        Randomize(Now.Ticks + randomiser)
+        randomiser = (randomiser + 1) Mod 8192
+        Dim selchar As Integer = replaceoptions(MyRandom.Next(0, replaceoptions.Length))
+        If m.Length > 1 Then '' should always be > 1
+            sOutput = m.ToString().Substring(0, 1)
+        End If
+        If selchar < 256 Then
+            sOutput &= Chr(selchar)
+        Else
+            sOutput &= ChrW(selchar)
+        End If
+        Return sOutput
+    End Function
+
+    Private Function ReplaceToggle(ByVal m As Match) As String
+        Dim selchar0 As Integer = replaceoptions(0)
+        Dim selchar1 As Integer = replaceoptions(1)
+        Dim selchar2 As Integer
+        If ThisHasTriples Then
+            ' This will bomb out if you try to call it with a fiont version less than 6 is why its in an if catch
+            selchar2 = replaceoptions(2)
+        End If
+#If StringBuilder Then
+        Dim sOutput As New StringBuilder()
+#Else
+        Dim sOutput As String = String.Empty
+#End If
+        If KeepStartChar Then
+            If m.Length > 1 Then '' match may be only 1 character if matching with start-of-string or end-of-string
+#If StringBuilder Then
+                sOutput.append(m.ToString().Substring(0, 1))
+#Else
+                sOutput = m.ToString().Substring(0, 1)
+#End If
+            End If
+        End If
+        If selchar0 < 256 Then
+#If StringBuilder Then
+            sOutput.Append(Chr(selchar0))
+#Else
+            sOutput &= Chr(selchar0)
+#End If
+        Else
+#If StringBuilder Then
+            sOutput.Append(ChrW(selchar0))
+#Else
+            sOutput &= ChrW(selchar0)
+#End If
+        End If
+        If selchar1 < 256 Then
+#If StringBuilder Then
+            sOutput.Append(Chr(selchar1))
+#Else
+
+            sOutput &= Chr(selchar1)
+#End If
+        Else
+#If StringBuilder Then
+            sOutput.Append(ChrW(selchar1))
+#Else
+
+            If ThisHasTriples Then
+                If UseTripleToggle Then
+                    sOutput &= ChrW(selchar1)
+                    UseTripleToggle = False
+                Else
+                    sOutput &= ChrW(selchar2)
+                    UseTripleToggle = True
+                End If
+            Else
+                sOutput &= ChrW(selchar1)
+            End If
+
+
+#End If
+        End If
+        If KeepEndChar Then
+            If m.Length > 1 Then '' match may be only 1 character if matching with start-of-string or end-of-string
+#If StringBuilder Then
+                sOutput.Append(m.ToString().Substring(m.ToString().Length - 1))
+#Else
+                sOutput &= m.ToString().Substring(m.ToString().Length - 1)
+#End If
+            End If
+        End If
+        Return sOutput.ToString()
+    End Function
+
+    Private Function ReplaceTriple(ByVal m As Match) As String
+        Dim selchar0 As Integer = replaceoptions(0)
+        Dim selchar1 As Integer = replaceoptions(1)
+        Dim selchar2 As Integer = replaceoptions(2)
+        Dim sOutput As String = String.Empty
+
+        If selchar0 < 256 Then
+            sOutput &= Chr(selchar0)
+        Else
+            sOutput &= ChrW(selchar0)
+        End If
+        If selchar1 < 256 Then
+            sOutput &= Chr(selchar1)
+        Else
+            sOutput &= ChrW(selchar1)
+        End If
+        If selchar2 < 256 Then
+            sOutput &= Chr(selchar2)
+        Else
+            sOutput &= ChrW(selchar2)
+        End If
+
+        Return sOutput.ToString()
+
+    End Function
+
+    Private Function ReplaceAlternate(ByVal m As Match) As String
+        Dim selchar As Integer
+        Dim sOutput As String = String.Empty
+
+        selchar = replaceoptions(alternator)
+        alternator += 1
+        If alternator > replaceoptions.Length - 1 Then
+            alternator = 0
+        End If
+
+        'If fontVersion >= 6 Then
+
+        'End If
+
+        'If alternator Then
+        '    selchar = replaceoptions(0)
+        'Else
+        '    selchar = replaceoptions(1)
+        'End If
+        'alternator = Not alternator
+
+        If KeepStartChar Then
+            If m.Length > 1 Then '' match may be only 1 character if matching with start-of-string or end-of-string
+                sOutput = m.ToString().Substring(0, 1)
+            End If
+        End If
+        If selchar < 256 Then
+            sOutput &= Chr(selchar)
+        Else
+            sOutput &= ChrW(selchar)
+        End If
+        If KeepEndChar Then
+            If m.Length > 1 Then '' match may be only 1 character if matching with start-of-string or end-of-string
+                sOutput &= m.ToString().Substring(m.ToString().Length - 1)
+            End If
+        End If
+        Return sOutput
+    End Function
+#End Region
+
+    Public Function Descriptalize(ByVal sInput As String) As String
+        '' This function should be updated whenever new glyphs are added. No need for version tests however.
+        Dim sOutput As String = sInput
+        sOutput = RemoveChars(sOutput, AnchorChars)
+        sOutput = RemoveChars(sOutput, EndstrokeChars)
+        sOutput = ReplaceChars(sOutput, {9557, 9571, 9553, 9559, 9565, 9564, 9563, 9488, 9492, 9524, 9516, 9500, 9472}, {"on", "or", "os", "oo", "ff", "gg", "ll", "mm", "nn", "pp", "rr", "ss", "tt"})
+        sOutput = ReplaceChars(sOutput, {8596, 9650, 9660}, {"th", "th", "th"})
+        sOutput = ReplaceChars(sOutput, {9532, 9567, 9566, 9562, 9556, 9577, 9574, 9568, 9552, 9580, 9575, 9572, 9576, 9561, 9573, 9554, 9560}, {"a", "a", "a", "b", "c", "c", "d", "d", "e", "e", "e", "f", "f", "g", "g", "h", "h"})
+        sOutput = ReplaceChars(sOutput, {9555, 9579, 9578, 9496, 9484, 9604, 9608, 9612, 9616, 9600}, {"i", "i", "i", "j", "k", "l", "l", "m", "m", "n"})
+        sOutput = ReplaceChars(sOutput, {9787, 9829, 9830, 9824, 9827, 167, 9569, 9688, 9675, 9689, 9792, 9794, 9834, 9835, 9788, 9658, 9668, 8597, 9644, 8252, 8616, 8593, 8595, 8594}, {"n", "o", "o", "p", "p", "r", "r", "r", "r", "s", "s", "s", "t", "t", "t", "u", "u", "v", "w", "w", "x", "y", "y", "z"})
+        sOutput = ReplaceChars(sOutput, {8592, 8735, 8359, 8453, 8470, 8532, 8539, 8540, 8541, 8542, 8710, 8725}, {"m", "n", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"})
+        sOutput = ReplaceChars(sOutput, {8776, 8800, 8801, 8580, 8224, 8225, 8706, 8240, 8249, 8250, 8721, 8804, 8471, 0, 8486, 8494, 8525, 8526, 8580, 8706}, {"g", "y", "t", "t", "e", "o", "o", "p", "w", "x", "e", "e", "n", "r", "s", "s", "g", "y", "t", "o"})
+        sOutput = ReplaceChars(sOutput, {8734, 8747, 8745, 8744}, {"I", "I", "I", "I"})
+        sOutput = ReplaceChars(sOutput, {9569, 9570, 9558}, {"r", "s", "s"})
+
+
+        ' the follwing is added for V6 fonts and above
+        sOutput = ReplaceChars(sOutput, {1025, 1026, 1027}, {"r", "s", "s"})
+        sOutput = ReplaceChars(sOutput, {1028, 1029, 1030, 1031, 1032, 1033, 1034, 1035, 1036, 1038, 1039, 1040, 1041, 1042}, {"on", "on", "or", "or", "os", "os", "oo", "oo", "ff", "ff", "gg", "gg", "ll", "ll"})
+        sOutput = ReplaceChars(sOutput, {1043, 1044, 1045, 1046, 1047, 1048, 1049, 1050, 1051, 1052, 1053, 1054}, {"mm", "mm", "nn", "nn", "pp", "pp", "rr", "rr", "ss", "ss", "tt", "tt"})
+        sOutput = ReplaceChars(sOutput, {1055, 1056, 1057, 1058, 1059, 1060, 1061, 1062, 1063, 1064, 1065, 1066, 1067, 1068, 1069}, {"a", "a", "a", "b", "c", "c", "d", "d", "e", "e", "e", "f", "f", "g", "g"})
+        sOutput = ReplaceChars(sOutput, {1070, 1071, 1072, 1073, 1074, 1075, 1076, 1077, 1078, 1079, 1080, 1081, 1082, 1083, 1084}, {"h", "h", "i", "i", "i", "j", "k", "l", "l", "m", "m", "n", "n", "o", "o"})
+        sOutput = ReplaceChars(sOutput, {1085, 1086, 1087, 1088, 1089, 1090, 1091, 1092, 1093, 1094, 1095, 1096, 1097, 1098}, {"p", "p", "q", "r", "r", "s", "s", "s", "t", "t", "t", "u", "u", "v"})
+        sOutput = ReplaceChars(sOutput, {1099, 1100, 1101, 1102, 1103, 1105, 1106, 1107}, {"w", "w", "x", "y", "y", "z", "m", "n"})
+        sOutput = ReplaceChars(sOutput, {1108, 1109, 1110}, {"th", "th", "th"})
+        sOutput = ReplaceChars(sOutput, {1111, 1112, 1113, 1114, 1115, 1116, 1118, 1119, 1168, 1169}, {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"})
+        sOutput = ReplaceChars(sOutput, {8598, 8599, 8600, 8601, 8602, 8603, 8604, 8605, 8606, 8607, 8608, 8609, 8610, 8611}, {"g", "y", "t", "e", "o", "p", "w", "x", "e", "e", "r", "s", "s", "g"}) ' try again
+        sOutput = ReplaceChars(sOutput, {8612, 8613, 8614}, {"y", "t", "o"})
+        sOutput = ReplaceChars(sOutput, {8615, 8630, 8617, 8618, 8619, 8620, 8621, 8622, 8623, 8624, 8625, 8626, 8627, 8628, 8629}, {"A", "A", "A", "B", "C", "C", "D", "D", "E", "E", "E", "F", "F", "G", "G"})
+        sOutput = ReplaceChars(sOutput, {8362, 7936, 7937, 7938, 7939, 7940, 7941, 7942, 7943, 7944, 7945, 7946, 7947, 7948, 7949}, {"H", "H", "I", "J", "K", "L", "L", "M", "M", "N", "N", "O", "O", "P", "P"})
+        sOutput = ReplaceChars(sOutput, {7950, 7951, 7952, 7953, 7954, 7955, 7956, 7957, 7960, 7961, 7962, 7963, 7964, 7965, 7968, 7969, 7970}, {"R", "R", "S", "S", "S", "T", "T", "T", "U", "U", "V", "W", "X", "X", "Y", "Z", "Z"})
+        sOutput = ReplaceChars(sOutput, {7971, 7972, 7973, 7974, 7975, 7976, 7977, 7978, 7979, 7980, 7981, 7982}, {"of", "of", "ot", "ot", "ou", "ou", "ve", "ve", "wa", "wa", "wh", "wh"})
+        sOutput = ReplaceChars(sOutput, {7983, 7984, 7985, 7986, 7987, 7988, 7989, 7990, 7991, 7992, 7993, 7994, 7995, 7996}, {" ", " ", "!", "!", "'", "'", """", """", ",", ",", ",", ".", ".", "."})
+        sOutput = ReplaceChars(sOutput, {7997, 7998, 7999, 8000, 8001, 8002, 8003, 8004, 8005, 8008, 8009, 8010, 8011, 8012, 8013}, {"#", "#", "$", "$", "%", "&", "&", "(", ")", "*", "-", "/", ":", ";", ";"})
+        sOutput = ReplaceChars(sOutput, {8016, 8017, 8018, 8019, 8020, 8021, 8022, 8023, 8025}, {"?", "?", "@", "@", "\", "£", "£", "€", "€"})
+
+        Return sOutput
+
+    End Function
+
+    Private Function RemoveChars(ByVal sInput As String, chars As Integer()) As String
+        Dim sOutput As String = sInput
+        For Each i As Integer In chars
+            If i < 256 Then
+                sOutput = sOutput.Replace(Chr(i), String.Empty)
+            Else
+                sOutput = sOutput.Replace(ChrW(i), String.Empty)
+            End If
+        Next
+        Return sOutput
+    End Function
+
+    Private Function ReplaceChars(ByVal sInput As String, chars As Integer(), letters As String()) As String
+        Dim sOutput As String = sInput
+        For i As Integer = 0 To chars.Length - 1
+            If chars(i) < 256 Then
+                sOutput = sOutput.Replace(Chr(chars(i)), letters(i))
+            Else
+                sOutput = sOutput.Replace(ChrW(chars(i)), letters(i))
+            End If
+        Next
+        Return sOutput
+    End Function
+
+#Region "IDisposable Support"
+    Private disposedValue As Boolean ' To detect redundant calls
+
+    ' IDisposable
+    Protected Overridable Sub Dispose(disposing As Boolean)
+        If Not disposedValue Then
+            MyRandom = Nothing
+        End If
+        disposedValue = True
+    End Sub
+
+    Public Sub Dispose() Implements IDisposable.Dispose
+        Dispose(True)
+    End Sub
+#End Region
+End Class
