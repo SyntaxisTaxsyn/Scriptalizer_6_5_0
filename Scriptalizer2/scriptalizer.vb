@@ -646,6 +646,12 @@ Public Class Scriptalizer
                     End If
                 End If
             End If
+
+            ' process space characters for V6 fonts and above. This has to be done after the crossing out because the space characters dont get processed properly otherwise
+            If fontVersion >= 6 Then
+                sOutput = ProcessSpaceCharacter(sOutput, " ", {32, 7983, 7984})
+            End If
+
         Catch ex As Exception
             sOutput = "Oops.. something went wrong in rule " & rule.ToString() & ": " & ex.Message & vbCrLf & sOutput
         End Try
@@ -702,8 +708,10 @@ Public Class Scriptalizer
             Dim retries As Integer = 0
             Dim newchar As String = sInput.Substring(i, 1)
             Dim lastchar As String = sInput.Substring(i - 1, 1)
-            If String.Compare(newchar, lastchar, 0) = 0 Then
-                Dim dupchar As String = Descriptalize(newchar)
+            Dim newint As Int32 = Convert.ToInt32(newchar(0)) ' Added by P.S 25/11/2021 - Convert character into integer representation for comparison purposes
+            Dim lastint As Int32 = Convert.ToInt32(lastchar(0))
+            If newint = lastint Then 'String.Compare(newchar, lastchar, 0) = 0 Then ' Internal string.compare library has some inconsistencies when comparing same characters with different accents in foreign unicode character area
+                Dim dupchar As String = Descriptalize(newchar) ' Replaced the comparison above with checking integer values of characters for match determination, all other existing code remains unchanged
                 If dupchar.Length > 0 Then
                     While newchar = sInput.Substring(i - 1, 1) And retries < retrymax
                         retries += 1
@@ -784,6 +792,57 @@ Public Class Scriptalizer
         Return m.ToString().Substring(0, 1) & ChrW(selchar) & m.ToString().Substring(1)
     End Function
 #End Region
+    Private Function CheckNoIllegalWordCharacters(ByRef word As String) As Boolean
+
+        Dim BanList As New List(Of Char)
+        Dim Result As Boolean = True
+
+        BanList.Add(ChrW(7985))
+        BanList.Add(ChrW(7986))
+        BanList.Add(ChrW(7987))
+        BanList.Add(ChrW(7988))
+        BanList.Add(ChrW(7989))
+        BanList.Add(ChrW(7990))
+        BanList.Add(ChrW(7991))
+        BanList.Add(ChrW(7992))
+        BanList.Add(ChrW(7993))
+        BanList.Add(ChrW(7994))
+        BanList.Add(ChrW(7995))
+        BanList.Add(ChrW(7996))
+        BanList.Add(ChrW(7997))
+        BanList.Add(ChrW(7998))
+        BanList.Add(ChrW(7999))
+        BanList.Add(ChrW(8000))
+        BanList.Add(ChrW(8001))
+        BanList.Add(ChrW(8002))
+        BanList.Add(ChrW(8003))
+        BanList.Add(ChrW(8004))
+        BanList.Add(ChrW(8005))
+        BanList.Add(ChrW(8008))
+        BanList.Add(ChrW(8009))
+        BanList.Add(ChrW(8010))
+        BanList.Add(ChrW(8011))
+        BanList.Add(ChrW(8012))
+        BanList.Add(ChrW(8013))
+        BanList.Add(ChrW(8016))
+        BanList.Add(ChrW(8017))
+        BanList.Add(ChrW(8018))
+        BanList.Add(ChrW(8019))
+        BanList.Add(ChrW(8020))
+        BanList.Add(ChrW(8021))
+        BanList.Add(ChrW(8022))
+        BanList.Add(ChrW(8023))
+        BanList.Add(ChrW(8025))
+
+        For Each w In BanList
+            If word.Contains(w) Then
+                Result = False
+            End If
+        Next
+
+        Return Result
+
+    End Function
 
     Private Function CrossingsOut(ByVal sInput As String) As String
         Dim sOutput As String = String.Empty
@@ -795,18 +854,21 @@ Public Class Scriptalizer
             Dim ThisWord As String = words(w)
             If Len(ThisWord) < 6 And Len(ThisWord) > 0 Then
                 If Rnd(w) < 1 / CrossoutFrequency Then
-                    Dim badword As String = ThisWord
-                    Dim newchar As String = Chr(MyRandom.Next(Asc("a"), Asc("z"))) '' get a new random character
-                    Dim i As Integer = 0
-                    While (Not Mid(badword, MyRandom.Next(1, badword.Length), 1) = newchar) And (i < 3) '' while the existing = new, loop    
-                        newchar = Chr(MyRandom.Next(Asc("a"), Asc("z")))                                '' and try again
-                        i += 1
-                    End While
-                    Mid(badword, MyRandom.Next(1, badword.Length), 1) = newchar    '' replace random character
-                    ''words(w) = New String(ChrW(CrossoutChars(Len(ThisWord) - 1)), Len(ThisWord)) & badword & " " & ThisWord  '' fix Feb 2021
-                    words(w) = New String(ChrW(CrossoutChars(Len(ThisWord) - 1)), 1) & badword & " " & ThisWord                '' fix Feb 2021
+                    ' check if any punctuation characters are in this word before applying the rule
+                    If CheckNoIllegalWordCharacters(ThisWord) Then
+                        Dim badword As String = ThisWord
+                        Dim newchar As String = Chr(MyRandom.Next(Asc("a"), Asc("z"))) '' get a new random character
+                        Dim i As Integer = 0
+                        While (Not Mid(badword, MyRandom.Next(1, badword.Length), 1) = newchar) And (i < 3) '' while the existing = new, loop    
+                            newchar = Chr(MyRandom.Next(Asc("a"), Asc("z")))                                '' and try again
+                            i += 1
+                        End While
+                        Mid(badword, MyRandom.Next(1, badword.Length), 1) = newchar    '' replace random character
+                        ''words(w) = New String(ChrW(CrossoutChars(Len(ThisWord) - 1)), Len(ThisWord)) & badword & " " & ThisWord  '' fix Feb 2021
+                        words(w) = New String(ChrW(CrossoutChars(Len(ThisWord) - 1)), 1) & badword & " " & ThisWord                '' fix Feb 2021
 
-                    bReplaced = True
+                        bReplaced = True
+                    End If
                 End If
             End If
         Next
@@ -961,11 +1023,6 @@ Public Class Scriptalizer
             sOutput = ProcessSingleLetter(sOutput, "\\", {92, 8020})
             sOutput = ProcessSingleLetter(sOutput, "£", {163, 8021, 8022})
             sOutput = ProcessSingleLetter(sOutput, "€", {128, 8023, 8025})
-        End If
-
-        ' process space characters for V6 fonts and above
-        If fontVersion >= 6 Then
-            ProcessSpaceCharacter(sOutput, " ", {32, 7983, 7984})
         End If
 
         Return sOutput
@@ -1224,7 +1281,10 @@ Public Class Scriptalizer
                 sOutput &= m.ToString().Substring(m.ToString().Length - 1)
             End If
         End If
-        Return sOutput & ChrW(8203) ' This is a zero width space character to aid in word wrap functionality on text displays
+        sOutput = sOutput & ChrW(8203) ' This is a zero width space character to aid in word wrap functionality on text displays
+
+        Return sOutput
+
     End Function
 
     Private Function Replace2ndOfPair(ByVal m As Match) As String

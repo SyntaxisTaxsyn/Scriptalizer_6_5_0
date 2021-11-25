@@ -4,13 +4,28 @@ Imports Quantum
 
 <TestClass()> Public Class UnitTest1
 
+    <TestMethod()> Public Sub testcompare()
+
+        Dim str1 As String = "Ἂ"
+        Dim str2 As String = "Ἅ"
+        Dim int1 As Int32 = Convert.ToInt32(str1(0))
+        Dim int2 As Int32 = Convert.ToInt32(str2(0))
+        If String.Compare(str1, str2, 0) = 0 Then
+            MsgBox("They match integer values, " & str1 & " = " & int1.ToString & ", " & str2 & " = " & int2.ToString)
+        Else
+            MsgBox("no match found")
+        End If
+
+    End Sub
+
     Public TestConfig As String
 
     <TestMethod()> Public Sub TestMethod1()
         Dim tobj As New Scriptalizer
-        Dim tstring As String = "e e e e e e e e e e e e e e e e e e e e e e e e e e e e "
+        Dim tstring As String = "PO PO PO PO PO PO PO PO PO PO PO PO "
         BuildTestConfig()
-        tstring = tobj.Scriptalize(tstring, TestConfig, ConfigTypes.ConfigData, 0)
+        tstring = tobj.Scriptalize(tstring, TestConfig, ConfigTypes.ConfigData, 10)
+        MsgBox(tstring)
 
     End Sub
 
