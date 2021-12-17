@@ -22,9 +22,9 @@ Imports Quantum
 
     <TestMethod()> Public Sub TestMethod1()
         Dim tobj As New Scriptalizer
-        Dim tstring As String = "PO PO PO PO PO PO PO PO PO PO PO PO "
+        Dim tstring As String = "PO,PO,PO,PO PO PO PO PO PO PO PO PO "
         BuildTestConfig()
-        tstring = tobj.Scriptalize(tstring, TestConfig, ConfigTypes.ConfigData, 10)
+        tstring = tobj.Scriptalize(tstring, TestConfig, ConfigTypes.ConfigData, 10, True)
         MsgBox(tstring)
 
     End Sub

@@ -151,6 +151,72 @@ Public Class Scriptalizer
     Private MyRandom As New Random() '' NOTE: This *must* be defined as a single instance of random, and not declared NEW within ReplaceLoop. Doing so returns the SAME NUMBERS
     Private ThisHasTriples As Boolean = False
     Private UseTripleToggle As Boolean = False
+    Private IgnoreCommas As Boolean = False
+    Private DLL_Version As String = "6.3"
+
+    Public Function GetDLLVersion() As String
+        Return DLL_Version
+    End Function
+    Public Function Scriptalize(InputText As String, Config As String, ConfigType As ConfigTypes, ErrorFrequency As Integer, _ignoreCommas As Boolean) As String
+        IgnoreCommas = _ignoreCommas
+        Try
+            If CheckedOK Is Nothing Then  '' PERFORM STARTUP CHECK WITH QuantumEnterprises
+                Startcheck()
+            End If
+            If Not CheckedOK Then
+                Return ("S!006: License key not validated with QuantumEnterprises" & retstring.ToLower)
+            End If
+
+            Dim sConfig As String() = Nothing  '' this will hold each line of the config file
+            Select Case ConfigType
+                Case ConfigTypes.ExternalFile                '' load config from external file (used 99.99% of the time)
+                    Try
+                        sConfig = File.ReadAllLines(Config)
+                    Catch ex0 As Exception
+                        Return "S!001: Unable to load config from file " & Config
+                    End Try
+                Case ConfigTypes.ConfigData                  '' config data is passed in as a parameter
+                    If Config.Contains(vbCr) Then
+                        sConfig = Config.Split(vbLf)
+                    Else
+                        sConfig = Config.Split(vbCr)
+                    End If
+                    For i As Integer = 0 To sConfig.Length - 1
+                        sConfig(i) = sConfig(i).Replace(vbCr, "").Replace(vbLf, "")
+                    Next
+                    'Case ConfigTypes.Standard
+                    '' Never implemented
+            End Select
+
+            If UBound(sConfig) > 5 Then
+                fontName = sConfig(0).Replace("""", "")                     '' Font name is in first line 
+                fontVersion = CDec(sConfig(2).Replace("""", String.Empty))  '' Font version is in third line; default font size is in second, but we're not interested in that
+                For i As Integer = 0 To 25                                  '' Load config flags into arrays
+                    ConfigAnchors(i) = sConfig(i + 3).Split(",")(0)
+                    ConfigEndStrokes(i) = sConfig(i + 3).Split(",")(1)
+                    If fontVersion > 4.0 Then
+                        ConfigAnchorsAfterCaps(i) = sConfig(i + 3 + 26)
+                    End If
+                Next
+            Else
+                Return "S!004: Invalid or corrupt Config data"  '' Config data is much too short
+            End If
+
+            If fontVersion = 0.0 Then
+                Return "S!002: invalid, corrupt or missing config data"
+            End If
+        Catch x As Exception
+            Return "S!003: an Error processing your configuration file. Please contact Quantum Enterprises for support, quoting error message """ & x.Message & """"
+        End Try
+
+        Try
+            CrossoutFrequency = CInt(ErrorFrequency)
+            Return ProcessAll(InputText)             '' This is where the magic happens...
+        Catch x1 As Exception
+            Return "S!005: Error occurred during scriptalization; Please contact Quantum Enterprises for support, quoting error message """ & x1.Message & """"
+        End Try
+        Return "S!099: Unexpected program condition; Please contact Quantum Enterprises for support, quoting error message ""S!099"""
+    End Function
 
     Public Function Scriptalize(InputText As String, Config As String, ConfigType As ConfigTypes, ErrorFrequency As Integer) As String
         Try
@@ -1005,7 +1071,11 @@ Public Class Scriptalizer
             sOutput = ProcessSingleLetter(sOutput, "\!", {33, 7985, 7986})
             sOutput = ProcessSingleLetter(sOutput, "'", {39, 7987, 7988})
             sOutput = ProcessSingleLetter(sOutput, """", {34, 7989, 7990}) ' << This could be fun with regex...
-            sOutput = ProcessSingleLetter(sOutput, ",", {44, 7991, 7992, 7993})
+
+            If Not IgnoreCommas Then
+                sOutput = ProcessSingleLetter(sOutput, ",", {44, 7991, 7992, 7993}) ' Add logic to skip this feature depending on dll call switch
+            End If
+
             sOutput = ProcessSingleLetter(sOutput, "\.", {46, 7994, 7995, 7996})
             sOutput = ProcessSingleLetter(sOutput, "#", {35, 7997, 7998})
             sOutput = ProcessSingleLetter(sOutput, "\$", {36, 7999, 8000})
