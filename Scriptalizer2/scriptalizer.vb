@@ -17,7 +17,7 @@ Public Enum ConfigTypes
 End Enum
 
 Public Module StartupCheck   '' Static module used to check if this is the "Master" DLL on Scriptalizer server, or a licensed DLL on a customer's own server
-    Public CheckedOK As Boolean? ' <<<<<<<<<<<<< Dont leave this like this for deployment you tit!!!!!!!!!!!!!!!
+    Public CheckedOK As Boolean? = True ' <<<<<<<<<<<<< Dont leave this like this for deployment you tit!!!!!!!!!!!!!!!
     Public LocalKey As String = String.Empty
     Private LogLock As New Object()
     Public retstring As String = ""
@@ -139,6 +139,8 @@ Public Class Scriptalizer
     Private ReadOnly CrossoutChars As Integer() = {8244, 8354, 8357, 8352, 8353}  '' 1- to 5- character strikethroughs
     Private ReadOnly AnchorChars As Integer() = {9617, 9618, 9619}   '' Define additional anchor strokes here in future with no other code changes
     Private ReadOnly EndstrokeChars As Integer() = {9474, 9508}      '' Define additional end strokes here in future with no other code changes
+    Private ReadOnly FilterCharacters As Integer() = {9617, 9618, 9619, 9474, 9508, 8203} '' Filter chars are used to avoid special characters in word replacement for error words
+    '' When adding more anchor chars, end stroke chars or special space chars then these must be included in filter chars 
     Private ReadOnly ConfigAnchors(25) As String                     '' Loaded from Config file; 0=never, 1=50% of time, 2=always
     Private ReadOnly ConfigEndStrokes(25) As String                  '' Loaded from Config file; 0=never, 1=50% of time, 2=always
     Private ReadOnly ConfigAnchorsAfterCaps(25) As String            '' Loaded from Config file; 0=never, 1=50% of time, 2=always
@@ -152,13 +154,15 @@ Public Class Scriptalizer
     Private ThisHasTriples As Boolean = False
     Private UseTripleToggle As Boolean = False
     Private IgnoreCommas As Boolean = False
-    Private DLL_Version As String = "6.3"
+    Private DLL_Version As String = "6.42"
+    Public ThisConfig As String
 
     Public Function GetDLLVersion() As String
         Return DLL_Version
     End Function
     Public Function Scriptalize(InputText As String, Config As String, ConfigType As ConfigTypes, ErrorFrequency As Integer, _ignoreCommas As Boolean) As String
         IgnoreCommas = _ignoreCommas
+        ThisConfig = Config ' Capture the current config for resuse later during the new error function if required
         Try
             If CheckedOK Is Nothing Then  '' PERFORM STARTUP CHECK WITH QuantumEnterprises
                 Startcheck()
@@ -708,7 +712,7 @@ Public Class Scriptalizer
                 rule = 25
                 If rules(rule) Then
                     If CrossoutFrequency > 0 Then
-                        sOutput = CrossingsOut(sOutput)
+                        sOutput = CrossingsOut2(sOutput)
                     End If
                 End If
             End If
@@ -909,6 +913,352 @@ Public Class Scriptalizer
         Return Result
 
     End Function
+
+    Public Function HasChars(ByRef word As String, ByRef checkarray As Integer()) As Integer
+        ' Checks if the supplied word has any of the characters present in the check array 
+        ' return true if the characters are found
+        Dim carr As Char() = word.ToCharArray()
+        Dim iarr As Integer()
+        ReDim iarr(carr.Length - 1)
+        Dim count As Integer = 0
+
+        ' get the integer info for each of the characters in the string
+        For index = 0 To carr.Length - 1
+            iarr(index) = Convert.ToInt32(carr(index))
+        Next
+
+        ' Check if the integerized character is present in the input word
+        For a = 0 To checkarray.Length - 1
+            For b = 0 To iarr.Length - 1
+                If iarr(b) = checkarray(a) Then
+                    count += 1
+                End If
+            Next
+        Next
+
+        Return count
+
+    End Function
+
+    Private Function CrossingsOut2(ByVal sInput As String) As String
+        ' this function is to replace the original crossing out function as the original functionality has been superceded
+        ' by a new request from andrew, where the behaviour was significantly different from the old rules and hence
+        ' it warranted an entirely new function being created instead of reworking the old one
+
+        'The general working order of the function is described here
+        '
+        ' Test for words that are either all lower case or all upper case
+        ' Words that do not above criteria will not be considered for the rest of the function
+        '
+        ' Considering either upper or lower case test for the following
+        ' (Note - for all match cases, the crossing out character will be added after, im just avoiding writing it at the end of every check condition)
+        '
+        ' check for word with u then replace first u with o
+        ' check for word with o then replace first o with u
+        ' check for word with a then replace first a with e
+        ' check for word with e then replace first e with a
+        ' for words with no vowels, replace the first y with i
+        ' if no vowels and no y's then continue to process the word as error in the previous manner
+        '
+        ' Still to check with andrew, if the word has multiple vowels in, then do we substitute all of the cases or just only one sub per word?
+        '
+
+        ' Todo
+
+        ' Create a rule system for adding the check and replace in the error word (similar to the way that letter rules for subs are handled)
+        ' This is in case in the future we want to add more rules based on additional requirements, then we can just simply update the rules for what to look for and what to replace
+
+        ' Modify the function call to CrossingsOut to take a single word as the input and return. We will process the words in here and if no rules are found to match then we fall back to original processing
+
+        ' Add the skeleton of the crossing out word processing here to grab the words out of the process text and parse them for rule matches
+
+        ' Hookup to unit tests and feed the function with some values to determine accuracy
+        ' Hookup the DLL to test web api to see the results for the site DLL
+        ' Check the uprevved dll with the desktop scriptalizer app (ask the question if it is desired to update the desktop app with the new dll)
+        ' Get the dll loaded onto the test site (find the details for where that lives again, i think its one that you made), and get andrew to test it
+        ' Confirm all working ok, rework where required and then issue
+        ' payday
+
+        ' since the words are already scriptalized when we get in here there are a few more extra steps required before processing
+        ' Decide to pick a word for applying error function
+        ' Make a copy of the word as is
+        ' Descriptalize a copy of the word to get the plain english represetation
+        ' Check for the new rules applying to the word
+        ' If a new rule is found then mark the position of the character to be replaced
+        ' Replace the character with the substitute
+        ' Switch the new character into the original word in the correct location
+        ' Output this and continue the function
+
+        ' Lower case rules
+        Dim Rulel1 As ErrorRule = New ErrorRule("u", "o")
+        Dim Rulel2 As ErrorRule = New ErrorRule("o", "u")
+        Dim Rulel3 As ErrorRule = New ErrorRule("a", "e")
+        Dim Rulel4 As ErrorRule = New ErrorRule("e", "a")
+        Dim Rulel5 As ErrorRule = New ErrorRule("y", "i")
+
+        ' upper case rules
+        Dim Ruleu1 As ErrorRule = New ErrorRule("U", "O")
+        Dim Ruleu2 As ErrorRule = New ErrorRule("O", "U")
+        Dim Ruleu3 As ErrorRule = New ErrorRule("A", "E")
+        Dim Ruleu4 As ErrorRule = New ErrorRule("E", "A")
+        Dim Ruleu5 As ErrorRule = New ErrorRule("Y", "I")
+
+        Dim sOutput As String = String.Empty
+        Dim words As String() = sInput.Split(" ")
+        Dim bReplaced As Boolean = False
+        Dim NewRuleApplied As Boolean = False
+
+        Randomize(Now.Millisecond)
+        For w As Integer = 0 To words.Length - 1
+            Dim ThisWord As String = words(w)
+
+            ' At this point we need to work out if the word has any anchor chars in it and discount them from the length calculation
+            Dim countAnchor As Integer = HasChars(ThisWord, AnchorChars)
+            Dim countEndstrokes As Integer = HasChars(ThisWord, EndstrokeChars)
+            Dim ActualWordLength As Integer = Len(ThisWord) - (countAnchor + countEndstrokes)
+
+            If ActualWordLength < 6 And ActualWordLength > 0 Then ' Len(ThisWord) < 6 And Len(ThisWord) > 0 Then
+                'If Len(ThisWord) > 1 Then
+                '    Dim test As Integer
+                '    test = Len(ThisWord)
+                '    Dim carr As Char() = ThisWord.ToCharArray()
+                '    Dim arr As Integer()
+                '    ReDim arr(Len(carr) - 1)
+                '    For a = 0 To Len(carr) - 1
+                '        arr(a) = AscW(carr(a))
+                '    Next
+                '    test = test
+                'End If
+                If Rnd(w) < 1 / CrossoutFrequency Then
+                    If CheckNoIllegalWordCharacters(ThisWord) Then
+                        ' At this point we have decided that this word is going to recieve an error character and stroke
+                        Dim badword As String = ThisWord
+                        Dim checkword As String = badword
+                        'Dim countAnchor As Integer = HasChars(checkword, AnchorChars)
+                        'Dim countEndstrokes As Integer = HasChars(checkword, EndstrokeChars)
+                        ' Get a copy of the word back by descriptalizing it 
+                        Dim OriginalWord As String = Descriptalize(badword)
+                        Dim SwappedWord As String = ""
+                        Dim lengthReduce As Integer = countAnchor + countEndstrokes
+
+                        If CheckAllLower(OriginalWord) Then
+                            Select Case True
+                                Case Rulel1.CheckMatch(OriginalWord)
+                                    SwappedWord = Rulel1.SwapMatch(OriginalWord)
+                                    NewRuleApplied = True
+                                Case Rulel2.CheckMatch(OriginalWord)
+                                    SwappedWord = Rulel2.SwapMatch(OriginalWord)
+                                    NewRuleApplied = True
+                                Case Rulel3.CheckMatch(OriginalWord)
+                                    SwappedWord = Rulel3.SwapMatch(OriginalWord)
+                                    NewRuleApplied = True
+                                Case Rulel4.CheckMatch(OriginalWord)
+                                    SwappedWord = Rulel4.SwapMatch(OriginalWord)
+                                    NewRuleApplied = True
+                                Case Rulel5.CheckMatch(OriginalWord)
+                                    SwappedWord = Rulel5.SwapMatch(OriginalWord)
+                                    NewRuleApplied = True
+                            End Select
+                        End If
+
+                        If CheckAllUpper(OriginalWord) Then
+                            Select Case True
+                                Case Ruleu1.CheckMatch(OriginalWord)
+                                    SwappedWord = Ruleu1.SwapMatch(OriginalWord)
+                                    NewRuleApplied = True
+                                Case Ruleu2.CheckMatch(OriginalWord)
+                                    SwappedWord = Ruleu2.SwapMatch(OriginalWord)
+                                    NewRuleApplied = True
+                                Case Ruleu3.CheckMatch(OriginalWord)
+                                    SwappedWord = Ruleu3.SwapMatch(OriginalWord)
+                                    NewRuleApplied = True
+                                Case Ruleu4.CheckMatch(OriginalWord)
+                                    SwappedWord = Ruleu4.SwapMatch(OriginalWord)
+                                    NewRuleApplied = True
+                                Case Ruleu5.CheckMatch(OriginalWord)
+                                    SwappedWord = Ruleu5.SwapMatch(OriginalWord)
+                                    NewRuleApplied = True
+                            End Select
+                        End If
+
+                        ' Maybe
+                        If NewRuleApplied Then
+                            ' Take new word with swapped character and rescriptalize it...
+                            ' Make a new instance of the scriptalizer to call to avoid resetting any of the global variables in this call :)
+                            Dim Rescriptalizer As New Scriptalizer
+                            SwappedWord = Rescriptalizer.Scriptalize(SwappedWord, ThisConfig, ConfigTypes.ConfigData, 0) ' we are only to scriptalize this 1 word and so we pass 0 in as error freq to avoid ending up inside this loop again :)
+                            SwappedWord = Left(SwappedWord, SwappedWord.Length - 2) ' Here we attempt to trim the trailing space off the recursive scriptalizer call
+                            badword = SwappedWord
+                        End If
+
+
+                        ' This bit should work as before as it was lifted from original function
+                        If Not NewRuleApplied Then
+                            ' old rules apply, the new rules for the error have not been applied and so we fall back to the original algorithm
+                            Dim newchar As String = Chr(MyRandom.Next(Asc("a"), Asc("z"))) '' get a new random character
+                            Dim i As Integer = 0
+                            badword = ThisWord ' reassigning this here if it is not a new rule error word should restore the original functionality
+
+                            ' Attempt to fix the problem in the original crossings out feature
+
+                            ' count the incidence of anchor and end stroke characters in the bad word
+                            'Dim anchorcount As Integer = HasChars(badword, AnchorChars)
+                            'Dim EndSCount As Integer = HasChars(badword, EndstrokeChars)
+
+                            '' remove the anchor and end strokes from the bad word
+                            'If anchorcount > 0 Then
+                            '    badword = RemoveChars(badword, AnchorChars)
+                            'End If
+                            'If EndSCount > 0 Then
+                            '    badword = RemoveChars(badword, EndstrokeChars)
+                            'End If
+
+                            badword = ReplaceOneCharacter(ThisWord, FilterCharacters) ' new error word processing script that avoids processing the anchor characters
+
+                            '' process the bad word without the anchor and end strokes, dont put them back in again
+                            'While (Not Mid(badword, MyRandom.Next(1, badword.Length), 1) = newchar) And (i < 3) '' while the existing = new, loop    
+                            '    newchar = Chr(MyRandom.Next(Asc("a"), Asc("z")))                                '' and try again
+                            '    i += 1
+                            'End While
+                            'Mid(badword, MyRandom.Next(1, badword.Length), 1) = newchar    '' replace random character
+                        End If
+
+                        '' Assign the result of the replacement to the original word in the array (crossed out bad word + the original word untouched again for later substitution)
+                        'If Len(ThisWord) = 1 Then ' trying to catch the case when a single letter word comes through as only 1 or 2 to see what the other characters are
+                        '    ThisWord = ThisWord
+                        'End If
+                        'If Len(ThisWord) = 2 Then
+                        '    ThisWord = ThisWord
+                        'End If
+
+                        ' Get length of the word minus the special characters for an accurate cross out char
+                        words(w) = New String(ChrW(CrossoutChars(ActualWordLength - 1)), 1) & badword & " " & ThisWord
+
+
+                        'words(w) = New String(ChrW(CrossoutChars(Len(ThisWord) - 1)), 1) & badword & " " & ThisWord
+                        'MsgBox(Len(ThisWord))
+                        bReplaced = True
+
+                    End If
+                End If
+            End If
+
+        Next
+
+        ' if replacements have been made then join the words back up to the original array and return the modified string
+        If bReplaced Then
+            Return Join(words, " ")
+        End If
+
+        ' When no replacements have been made return the original input
+        Return sInput
+
+    End Function
+
+    ''' <summary>
+    ''' Take an input word and find a random character in the word to replace with another random character. The character to get replaced must not match any of the filter chars supplied
+    ''' </summary>
+    ''' <param name="word">The word to replace a charcter in</param>
+    ''' <param name="filter">Array of filters to check the input word for when selecting a replacement character</param>
+    ''' <returns>The original word with 1 character replaced and the special charcters that were filtered still in the original location </returns>
+    Public Function ReplaceOneCharacter(ByRef word As String, ByRef filter As Integer()) As String
+        Dim wlen As Integer = Len(word)
+        Dim RPos As Integer
+        Dim SelectionFound As Boolean = False
+        Dim carr As Char() = word.ToCharArray()
+        Dim arr As Integer()
+        ReDim arr(Len(carr) - 1)
+        Dim InterruptCount As Integer = 0
+        For a = 0 To Len(carr) - 1 ' this converts each of the characters in the string array into their unicode byte value equivalent
+            arr(a) = AscW(carr(a)) ' this is for checking the filter chars against the selection char 
+        Next
+        Dim charrand As Char
+
+        ' Step 1 select a random character to replace
+        ' Step 2 check the selected character does not match any of the input filter strings
+        ' Step 3 if the selected character matches a filter return to step 1
+        ' Step 4 select a random replacement char to apply for the selected char
+        ' Step 5 check the replace char doesnt match what was there previously. if same as original retutn to step 4 and reselect
+        ' Stpe 6 put the substitute in the word, put it back to a string and then return it to caller
+
+        'Dim carr As Char() = ThisWord.ToCharArray()
+        '    Dim arr As Integer()
+        '    ReDim arr(Len(carr) - 1)
+        '    For a = 0 To Len(carr) - 1
+        '        arr(a) = AscW(carr(a))
+        '    Next
+
+        Do
+            ' Step 1
+            RPos = MyRandom.Next(0, wlen)
+            If RPos = wlen Then RPos = wlen - 1 ' makes sure the array access doesnt go out of bounds on the upper limit
+            SelectionFound = True
+            InterruptCount += 1
+            ' Step 2
+            For Each i In filter
+                If arr(RPos) = i Then SelectionFound = False
+            Next
+        Loop Until SelectionFound = True Or InterruptCount > 999 ' If Step 2 is complete the execution will drop out of here next
+
+        If InterruptCount > 999 Then Return word ' we cant find a replacement for this word so we stop processing and just return the original word unchanged
+
+        InterruptCount = 0 ' reset for next loop
+
+        Do
+            ' Step 4
+            charrand = Chr(MyRandom.Next(Asc("a"), Asc("z")))
+            SelectionFound = True
+            InterruptCount += 1
+            ' Step 5
+            If carr(RPos).ToString = charrand Then SelectionFound = False
+        Loop Until SelectionFound = True Or InterruptCount > 999
+
+        If InterruptCount > 999 Then Return word ' same catch as above, couldnt find a substitute character for the word so we just return original
+
+        ' Step 6
+        carr(RPos) = charrand
+        Dim newWord As String = New String(carr)
+
+        Return newWord
+
+    End Function
+
+
+    ''' <summary>
+    ''' We are checking here if the word contains all lower case characters
+    ''' </summary>
+    ''' <param name="word">string containing the word to check for lowercase characters</param>
+    ''' <returns>True if the word is all lower case, false if not</returns>
+    Public Function CheckAllLower(ByRef word As String) As Boolean
+        Dim result As Boolean = True
+        Dim charArray() As Char = word.ToCharArray()
+        For Each chr As Char In charArray
+            If Char.IsUpper(chr) Then
+                result = False
+                Exit For
+            End If
+        Next
+        Return result
+    End Function
+
+    ''' <summary>
+    ''' We are checking here if the word contains all upper case characters
+    ''' </summary>
+    ''' <param name="word">string containing the word to check for uppercase characters</param>
+    ''' <returns>True if the word is all upper case, false if not</returns>
+    Public Function CheckAllUpper(ByRef word As String) As Boolean
+        Dim result As Boolean = True
+        Dim charArray() As Char = word.ToCharArray()
+        For Each chr As Char In charArray
+            If Char.IsLower(chr) Then
+                result = False
+                Exit For
+            End If
+        Next
+        Return result
+    End Function
+
+
 
     Private Function CrossingsOut(ByVal sInput As String) As String
         Dim sOutput As String = String.Empty
@@ -1593,4 +1943,47 @@ Public Class Scriptalizer
         Dispose(True)
     End Sub
 #End Region
+End Class
+
+Public Class ErrorRule
+    Dim FindChar As Char
+    Dim SwapChar As Char
+
+    Public Sub New(ByRef f As Char, ByRef s As Char)
+        FindChar = f
+        SwapChar = s
+    End Sub
+
+    Public Function CheckMatch(ByRef word As String) As Boolean
+        ' this function looks at the word that has been passed in and checks if any of the characters match the findchar
+        ' if a match is found the function returns true
+        ' the calling program would then call the SwapMatch function to get the characters swapped
+        Dim result As Boolean = False
+        If word.Contains(FindChar) Then
+            result = True
+        End If
+        Return result
+    End Function
+
+    Public Function SwapMatch(ByRef word As String) As String
+        ' in this function we only want to replace the first instance of the match character then assign the result to return
+        ' for this reason we first convert the string to a char array so we can check each individual character
+        ' when a match character is found we set the match flag and exit the for
+        ' the char array is recombined into a string and returned to the callee
+        Dim result As String
+        Dim charArray() As Char = word.ToCharArray()
+        Dim found As Boolean = False
+        For a = 0 To charArray.Length - 1
+            If Not found Then
+                If charArray(a) = FindChar Then
+                    charArray(a) = SwapChar
+                    found = True
+                End If
+            End If
+            If found Then Exit For
+        Next
+        ' whether we find anything or not we reconstruct the string and return it anyway as the calling function would break otherwise
+        result = New String(charArray)
+        Return result
+    End Function
 End Class
