@@ -154,14 +154,79 @@ Public Class Scriptalizer
     Private ThisHasTriples As Boolean = False
     Private UseTripleToggle As Boolean = False
     Private IgnoreCommas As Boolean = False
-    Private DLL_Version As String = "6.42"
+    Private DLL_Version As String = "6.5.0"
     Public ThisConfig As String
+    Public IgnoreCharacters As Boolean
 
     Public Function GetDLLVersion() As String
         Return DLL_Version
     End Function
     Public Function Scriptalize(InputText As String, Config As String, ConfigType As ConfigTypes, ErrorFrequency As Integer, _ignoreCommas As Boolean) As String
+        IgnoreCharacters = False
         IgnoreCommas = _ignoreCommas
+        ThisConfig = Config ' Capture the current config for resuse later during the new error function if required
+        Try
+            If CheckedOK Is Nothing Then  '' PERFORM STARTUP CHECK WITH QuantumEnterprises
+                Startcheck()
+            End If
+            CheckedOK = True
+            If Not CheckedOK Then
+                Return ("S!006: License key not validated with QuantumEnterprises" & retstring.ToLower)
+            End If
+
+            Dim sConfig As String() = Nothing  '' this will hold each line of the config file
+            Select Case ConfigType
+                Case ConfigTypes.ExternalFile                '' load config from external file (used 99.99% of the time)
+                    Try
+                        sConfig = File.ReadAllLines(Config)
+                    Catch ex0 As Exception
+                        Return "S!001: Unable to load config from file " & Config
+                    End Try
+                Case ConfigTypes.ConfigData                  '' config data is passed in as a parameter
+                    If Config.Contains(vbCr) Then
+                        sConfig = Config.Split(vbLf)
+                    Else
+                        sConfig = Config.Split(vbCr)
+                    End If
+                    For i As Integer = 0 To sConfig.Length - 1
+                        sConfig(i) = sConfig(i).Replace(vbCr, "").Replace(vbLf, "")
+                    Next
+                    'Case ConfigTypes.Standard
+                    '' Never implemented
+            End Select
+
+            If UBound(sConfig) > 5 Then
+                fontName = sConfig(0).Replace("""", "")                     '' Font name is in first line 
+                fontVersion = CDec(sConfig(2).Replace("""", String.Empty))  '' Font version is in third line; default font size is in second, but we're not interested in that
+                For i As Integer = 0 To 25                                  '' Load config flags into arrays
+                    ConfigAnchors(i) = sConfig(i + 3).Split(",")(0)
+                    ConfigEndStrokes(i) = sConfig(i + 3).Split(",")(1)
+                    If fontVersion > 4.0 Then
+                        ConfigAnchorsAfterCaps(i) = sConfig(i + 3 + 26)
+                    End If
+                Next
+            Else
+                Return "S!004: Invalid or corrupt Config data"  '' Config data is much too short
+            End If
+
+            If fontVersion = 0.0 Then
+                Return "S!002: invalid, corrupt or missing config data"
+            End If
+        Catch x As Exception
+            Return "S!003: an Error processing your configuration file. Please contact Quantum Enterprises for support, quoting error message """ & x.Message & """"
+        End Try
+
+        Try
+            CrossoutFrequency = CInt(ErrorFrequency)
+            Return ProcessAll(InputText)             '' This is where the magic happens...
+        Catch x1 As Exception
+            Return "S!005: Error occurred during scriptalization; Please contact Quantum Enterprises for support, quoting error message """ & x1.Message & """"
+        End Try
+        Return "S!099: Unexpected program condition; Please contact Quantum Enterprises for support, quoting error message ""S!099"""
+    End Function
+
+    Public Function Scriptalize(InputText As String, Config As String, ConfigType As ConfigTypes, ErrorFrequency As Integer) As String
+        IgnoreCharacters = False
         ThisConfig = Config ' Capture the current config for resuse later during the new error function if required
         Try
             If CheckedOK Is Nothing Then  '' PERFORM STARTUP CHECK WITH QuantumEnterprises
@@ -222,7 +287,9 @@ Public Class Scriptalizer
         Return "S!099: Unexpected program condition; Please contact Quantum Enterprises for support, quoting error message ""S!099"""
     End Function
 
-    Public Function Scriptalize(InputText As String, Config As String, ConfigType As ConfigTypes, ErrorFrequency As Integer) As String
+    Public Function Scriptalize(IgnoreChars As Boolean, InputText As String, Config As String, ConfigType As ConfigTypes, ErrorFrequency As Integer) As String
+        IgnoreCharacters = IgnoreChars
+        ThisConfig = Config ' Capture the current config for resuse later during the new error function if required
         Try
             If CheckedOK Is Nothing Then  '' PERFORM STARTUP CHECK WITH QuantumEnterprises
                 Startcheck()
@@ -940,6 +1007,14 @@ Public Class Scriptalizer
 
     End Function
 
+    Public Function isAlpha(ByVal s As String) As Boolean
+        If s Is Nothing Then Return False
+        For Each c As Char In s
+            If Not Char.IsLetter(c) Then Return False
+        Next
+        Return True
+    End Function
+
     Private Function CrossingsOut2(ByVal sInput As String) As String
         ' this function is to replace the original crossing out function as the original functionality has been superceded
         ' by a new request from andrew, where the behaviour was significantly different from the old rules and hence
@@ -959,35 +1034,6 @@ Public Class Scriptalizer
         ' check for word with e then replace first e with a
         ' for words with no vowels, replace the first y with i
         ' if no vowels and no y's then continue to process the word as error in the previous manner
-        '
-        ' Still to check with andrew, if the word has multiple vowels in, then do we substitute all of the cases or just only one sub per word?
-        '
-
-        ' Todo
-
-        ' Create a rule system for adding the check and replace in the error word (similar to the way that letter rules for subs are handled)
-        ' This is in case in the future we want to add more rules based on additional requirements, then we can just simply update the rules for what to look for and what to replace
-
-        ' Modify the function call to CrossingsOut to take a single word as the input and return. We will process the words in here and if no rules are found to match then we fall back to original processing
-
-        ' Add the skeleton of the crossing out word processing here to grab the words out of the process text and parse them for rule matches
-
-        ' Hookup to unit tests and feed the function with some values to determine accuracy
-        ' Hookup the DLL to test web api to see the results for the site DLL
-        ' Check the uprevved dll with the desktop scriptalizer app (ask the question if it is desired to update the desktop app with the new dll)
-        ' Get the dll loaded onto the test site (find the details for where that lives again, i think its one that you made), and get andrew to test it
-        ' Confirm all working ok, rework where required and then issue
-        ' payday
-
-        ' since the words are already scriptalized when we get in here there are a few more extra steps required before processing
-        ' Decide to pick a word for applying error function
-        ' Make a copy of the word as is
-        ' Descriptalize a copy of the word to get the plain english represetation
-        ' Check for the new rules applying to the word
-        ' If a new rule is found then mark the position of the character to be replaced
-        ' Replace the character with the substitute
-        ' Switch the new character into the original word in the correct location
-        ' Output this and continue the function
 
         ' Lower case rules
         Dim Rulel1 As ErrorRule = New ErrorRule("u", "o")
@@ -995,6 +1041,7 @@ Public Class Scriptalizer
         Dim Rulel3 As ErrorRule = New ErrorRule("a", "e")
         Dim Rulel4 As ErrorRule = New ErrorRule("e", "a")
         Dim Rulel5 As ErrorRule = New ErrorRule("y", "i")
+        Dim Rulel6 As ErrorRule = New ErrorRule("i", "e")
 
         ' upper case rules
         Dim Ruleu1 As ErrorRule = New ErrorRule("U", "O")
@@ -1002,44 +1049,51 @@ Public Class Scriptalizer
         Dim Ruleu3 As ErrorRule = New ErrorRule("A", "E")
         Dim Ruleu4 As ErrorRule = New ErrorRule("E", "A")
         Dim Ruleu5 As ErrorRule = New ErrorRule("Y", "I")
+        Dim Ruleu6 As ErrorRule = New ErrorRule("I", "E")
 
         Dim sOutput As String = String.Empty
         Dim words As String() = sInput.Split(" ")
         Dim bReplaced As Boolean = False
         Dim NewRuleApplied As Boolean = False
+        Dim IsZeroSpaceChar As Boolean = False
+        Dim NewRuleIsUpper As Boolean = False
 
         Randomize(Now.Millisecond)
         For w As Integer = 0 To words.Length - 1
+            NewRuleApplied = False ' set this here before processing any other logic to avoid it being left on from a previous word
+            IsZeroSpaceChar = False
+            NewRuleIsUpper = False
             Dim ThisWord As String = words(w)
+            If ThisWord = "​" Then IsZeroSpaceChar = True ' This is a special comparison that has a zero width space in the string brackets. If you dont believe it tab along the commas with an arrow key
 
             ' At this point we need to work out if the word has any anchor chars in it and discount them from the length calculation
             Dim countAnchor As Integer = HasChars(ThisWord, AnchorChars)
             Dim countEndstrokes As Integer = HasChars(ThisWord, EndstrokeChars)
-            Dim ActualWordLength As Integer = Len(ThisWord) - (countAnchor + countEndstrokes)
+            Dim ActualWordLength As Integer = Len(ThisWord) - (countAnchor + countEndstrokes) ' This measures the length of the word minus any special characters
+            ' This is required to get the correct length of crossing out character for the error word
+            Dim LengthMeasureWord As String = ""
+            Dim OriginalLength As Integer = 0
 
             If ActualWordLength < 6 And ActualWordLength > 0 Then ' Len(ThisWord) < 6 And Len(ThisWord) > 0 Then
-                'If Len(ThisWord) > 1 Then
-                '    Dim test As Integer
-                '    test = Len(ThisWord)
-                '    Dim carr As Char() = ThisWord.ToCharArray()
-                '    Dim arr As Integer()
-                '    ReDim arr(Len(carr) - 1)
-                '    For a = 0 To Len(carr) - 1
-                '        arr(a) = AscW(carr(a))
-                '    Next
-                '    test = test
-                'End If
                 If Rnd(w) < 1 / CrossoutFrequency Then
-                    If CheckNoIllegalWordCharacters(ThisWord) Then
+                    If CheckNoIllegalWordCharacters(ThisWord) And IsZeroSpaceChar = False Then
                         ' At this point we have decided that this word is going to recieve an error character and stroke
-                        Dim badword As String = ThisWord
+                        Dim badword As String = ThisWord.Replace("​", "") ' remove zero width space characters from the badword prior to replacement
                         Dim checkword As String = badword
-                        'Dim countAnchor As Integer = HasChars(checkword, AnchorChars)
-                        'Dim countEndstrokes As Integer = HasChars(checkword, EndstrokeChars)
                         ' Get a copy of the word back by descriptalizing it 
                         Dim OriginalWord As String = Descriptalize(badword)
+                        LengthMeasureWord = OriginalWord.Replace(" ", "") ' Remove the spaces from the original word
+                        LengthMeasureWord = StripZeroWidthChars(OriginalWord) ' Remove zero width chars
+                        OriginalLength = Len(LengthMeasureWord)
                         Dim SwappedWord As String = ""
                         Dim lengthReduce As Integer = countAnchor + countEndstrokes
+                        If badword.Contains("​") Then
+                            badword = badword ' looking for a word with a zero width space character inside it
+                        End If
+                        If OriginalLength > 5 Then GoTo SkipThisError
+                        If Len(ThisWord) < 2 Then
+                            ThisWord = ThisWord
+                        End If
 
                         If CheckAllLower(OriginalWord) Then
                             Select Case True
@@ -1058,27 +1112,24 @@ Public Class Scriptalizer
                                 Case Rulel5.CheckMatch(OriginalWord)
                                     SwappedWord = Rulel5.SwapMatch(OriginalWord)
                                     NewRuleApplied = True
+                                Case Rulel6.CheckMatch(OriginalWord)
+                                    SwappedWord = Rulel6.SwapMatch(OriginalWord)
+                                    NewRuleApplied = True
                             End Select
                         End If
 
-                        If CheckAllUpper(OriginalWord) Then
-                            Select Case True
-                                Case Ruleu1.CheckMatch(OriginalWord)
-                                    SwappedWord = Ruleu1.SwapMatch(OriginalWord)
-                                    NewRuleApplied = True
-                                Case Ruleu2.CheckMatch(OriginalWord)
-                                    SwappedWord = Ruleu2.SwapMatch(OriginalWord)
-                                    NewRuleApplied = True
-                                Case Ruleu3.CheckMatch(OriginalWord)
-                                    SwappedWord = Ruleu3.SwapMatch(OriginalWord)
-                                    NewRuleApplied = True
-                                Case Ruleu4.CheckMatch(OriginalWord)
-                                    SwappedWord = Ruleu4.SwapMatch(OriginalWord)
-                                    NewRuleApplied = True
-                                Case Ruleu5.CheckMatch(OriginalWord)
-                                    SwappedWord = Ruleu5.SwapMatch(OriginalWord)
-                                    NewRuleApplied = True
-                            End Select
+                        ' Exception detection goes here
+
+                        ' Not all lower case
+                        If CheckAllLower(OriginalWord) = False Then
+                            ' This is here to stop the scriptalizer processing any errors (new or classic style) on any words who are not all lower case
+                            ' as these have been determined to not be working well during testing
+                            GoTo SkipThisError
+                        End If
+
+                        ' Not alphanumeric
+                        If isAlpha(OriginalWord) = False Then
+                            GoTo SkipThisError ' Cant process words with special characters in them
                         End If
 
                         ' Maybe
@@ -1087,58 +1138,44 @@ Public Class Scriptalizer
                             ' Make a new instance of the scriptalizer to call to avoid resetting any of the global variables in this call :)
                             Dim Rescriptalizer As New Scriptalizer
                             SwappedWord = Rescriptalizer.Scriptalize(SwappedWord, ThisConfig, ConfigTypes.ConfigData, 0) ' we are only to scriptalize this 1 word and so we pass 0 in as error freq to avoid ending up inside this loop again :)
-                            SwappedWord = Left(SwappedWord, SwappedWord.Length - 2) ' Here we attempt to trim the trailing space off the recursive scriptalizer call
+                            'SwappedWord = Left(SwappedWord, SwappedWord.Length - 2) ' Here we attempt to trim the trailing space off the recursive scriptalizer call
+                            SwappedWord = StripZeroWidthChars(SwappedWord) ' New function to get rid of the zero width space chars as they mess up the processing later on
                             badword = SwappedWord
+
+                            ' In here you should re-calculate the anchor chars for the rescriptalized word now
+                            countAnchor = HasChars(SwappedWord, AnchorChars)
+                            countEndstrokes = HasChars(SwappedWord, EndstrokeChars)
+                            ActualWordLength = Len(SwappedWord) - (countAnchor + countEndstrokes)
+
                         End If
 
+                        Dim newchar As String
+                        Dim newBadWord As String
 
                         ' This bit should work as before as it was lifted from original function
                         If Not NewRuleApplied Then
                             ' old rules apply, the new rules for the error have not been applied and so we fall back to the original algorithm
-                            Dim newchar As String = Chr(MyRandom.Next(Asc("a"), Asc("z"))) '' get a new random character
+                            newchar = Chr(MyRandom.Next(Asc("a"), Asc("z"))) '' get a new random character
                             Dim i As Integer = 0
                             badword = ThisWord ' reassigning this here if it is not a new rule error word should restore the original functionality
+                            'newBadWord = ThisWord
 
-                            ' Attempt to fix the problem in the original crossings out feature
+                            newBadWord = ReplaceOneCharacter(ThisWord, FilterCharacters) ' new error word processing script that avoids processing the anchor characters
+                            badword = newBadWord
 
-                            ' count the incidence of anchor and end stroke characters in the bad word
-                            'Dim anchorcount As Integer = HasChars(badword, AnchorChars)
-                            'Dim EndSCount As Integer = HasChars(badword, EndstrokeChars)
-
-                            '' remove the anchor and end strokes from the bad word
-                            'If anchorcount > 0 Then
-                            '    badword = RemoveChars(badword, AnchorChars)
-                            'End If
-                            'If EndSCount > 0 Then
-                            '    badword = RemoveChars(badword, EndstrokeChars)
-                            'End If
-
-                            badword = ReplaceOneCharacter(ThisWord, FilterCharacters) ' new error word processing script that avoids processing the anchor characters
-
-                            '' process the bad word without the anchor and end strokes, dont put them back in again
-                            'While (Not Mid(badword, MyRandom.Next(1, badword.Length), 1) = newchar) And (i < 3) '' while the existing = new, loop    
-                            '    newchar = Chr(MyRandom.Next(Asc("a"), Asc("z")))                                '' and try again
-                            '    i += 1
-                            'End While
-                            'Mid(badword, MyRandom.Next(1, badword.Length), 1) = newchar    '' replace random character
                         End If
 
-                        '' Assign the result of the replacement to the original word in the array (crossed out bad word + the original word untouched again for later substitution)
-                        'If Len(ThisWord) = 1 Then ' trying to catch the case when a single letter word comes through as only 1 or 2 to see what the other characters are
-                        '    ThisWord = ThisWord
-                        'End If
-                        'If Len(ThisWord) = 2 Then
-                        '    ThisWord = ThisWord
-                        'End If
-
                         ' Get length of the word minus the special characters for an accurate cross out char
-                        words(w) = New String(ChrW(CrossoutChars(ActualWordLength - 1)), 1) & badword & " " & ThisWord
+                        Dim newword As String = New String(ChrW(CrossoutChars(OriginalLength - 1)), 1) & badword & ThisWord
+                        If OriginalLength = 2 Then
+                            OriginalWord = OriginalWord
+                        End If
+                        'words(w) = New String(ChrW(CrossoutChars(OriginalLength - 1)), 1) & badword & " " & ThisWord
 
+                        words(w) = newword
 
-                        'words(w) = New String(ChrW(CrossoutChars(Len(ThisWord) - 1)), 1) & badword & " " & ThisWord
-                        'MsgBox(Len(ThisWord))
                         bReplaced = True
-
+SkipThisError:
                     End If
                 End If
             End If
@@ -1153,6 +1190,211 @@ Public Class Scriptalizer
         ' When no replacements have been made return the original input
         Return sInput
 
+    End Function
+
+    '    Private Function CrossingsOut2(ByVal sInput As String) As String
+    '        ' this function is to replace the original crossing out function as the original functionality has been superceded
+    '        ' by a new request from andrew, where the behaviour was significantly different from the old rules and hence
+    '        ' it warranted an entirely new function being created instead of reworking the old one
+
+    '        'The general working order of the function is described here
+    '        '
+    '        ' Test for words that are either all lower case or all upper case
+    '        ' Words that do not above criteria will not be considered for the rest of the function
+    '        '
+    '        ' Considering either upper or lower case test for the following
+    '        ' (Note - for all match cases, the crossing out character will be added after, im just avoiding writing it at the end of every check condition)
+    '        '
+    '        ' check for word with u then replace first u with o
+    '        ' check for word with o then replace first o with u
+    '        ' check for word with a then replace first a with e
+    '        ' check for word with e then replace first e with a
+    '        ' for words with no vowels, replace the first y with i
+    '        ' if no vowels and no y's then continue to process the word as error in the previous manner
+    '        '
+    '        ' Still to check with andrew, if the word has multiple vowels in, then do we substitute all of the cases or just only one sub per word?
+    '        '
+
+    '        ' Todo
+
+    '        ' Create a rule system for adding the check and replace in the error word (similar to the way that letter rules for subs are handled)
+    '        ' This is in case in the future we want to add more rules based on additional requirements, then we can just simply update the rules for what to look for and what to replace
+
+    '        ' Modify the function call to CrossingsOut to take a single word as the input and return. We will process the words in here and if no rules are found to match then we fall back to original processing
+
+    '        ' Add the skeleton of the crossing out word processing here to grab the words out of the process text and parse them for rule matches
+
+    '        ' Hookup to unit tests and feed the function with some values to determine accuracy
+    '        ' Hookup the DLL to test web api to see the results for the site DLL
+    '        ' Check the uprevved dll with the desktop scriptalizer app (ask the question if it is desired to update the desktop app with the new dll)
+    '        ' Get the dll loaded onto the test site (find the details for where that lives again, i think its one that you made), and get andrew to test it
+    '        ' Confirm all working ok, rework where required and then issue
+
+    '        ' since the words are already scriptalized when we get in here there are a few more extra steps required before processing
+    '        ' Decide to pick a word for applying error function
+    '        ' Make a copy of the word as is
+    '        ' Descriptalize a copy of the word to get the plain english represetation
+    '        ' Check for the new rules applying to the word
+    '        ' If a new rule is found then mark the position of the character to be replaced
+    '        ' Replace the character with the substitute
+    '        ' Switch the new character into the original word in the correct location
+    '        ' Output this and continue the function
+
+    '        ' Lower case rules
+    '        Dim Rulel1 As ErrorRule = New ErrorRule("u", "o")
+    '        Dim Rulel2 As ErrorRule = New ErrorRule("o", "u")
+    '        Dim Rulel3 As ErrorRule = New ErrorRule("a", "e")
+    '        Dim Rulel4 As ErrorRule = New ErrorRule("e", "a")
+    '        Dim Rulel5 As ErrorRule = New ErrorRule("y", "i")
+
+    '        ' upper case rules
+    '        Dim Ruleu1 As ErrorRule = New ErrorRule("U", "O")
+    '        Dim Ruleu2 As ErrorRule = New ErrorRule("O", "U")
+    '        Dim Ruleu3 As ErrorRule = New ErrorRule("A", "E")
+    '        Dim Ruleu4 As ErrorRule = New ErrorRule("E", "A")
+    '        Dim Ruleu5 As ErrorRule = New ErrorRule("Y", "I")
+
+    '        Dim sOutput As String = String.Empty
+    '        Dim words As String() = sInput.Split(" ")
+    '        Dim bReplaced As Boolean = False
+    '        Dim NewRuleApplied As Boolean = False
+    '        Dim IsZeroSpaceChar As Boolean = False
+    '        Dim NewRuleIsUpperCase As Boolean = False
+
+    '        Randomize(Now.Millisecond)
+    '        For w As Integer = 0 To words.Length - 1
+    '            NewRuleApplied = False ' Prevent this variable from being still set from a previous call
+    '            IsZeroSpaceChar = False
+    '            Dim ThisWord As String = words(w)
+    '            If ThisWord = "​" Then IsZeroSpaceChar = True ' This is a special comparison that has a zero width space in the string brackets. If you dont believe it tab along the commas with an arrow key
+
+    '            ' At this point we need to work out if the word has any anchor chars in it and discount them from the length calculation
+    '            Dim countAnchor As Integer = HasChars(ThisWord, AnchorChars)
+    '            Dim countEndstrokes As Integer = HasChars(ThisWord, EndstrokeChars)
+    '            Dim ActualWordLength As Integer = Len(ThisWord) - (countAnchor + countEndstrokes) ' This measures the length of the word minus any special characters
+    '            ' This is required to get the correct length of crossing out character for the error word
+    '            Dim LengthMeasureWord As String = ""
+    '            Dim OriginalLength As Integer = 0
+
+    '            If ActualWordLength < 6 And ActualWordLength > 0 Then ' Len(ThisWord) < 6 And Len(ThisWord) > 0 Then
+    '                If Rnd(w) < 1 / CrossoutFrequency Then
+    '                    If CheckNoIllegalWordCharacters(ThisWord) And IsZeroSpaceChar = False Then
+    '                        ' At this point we have decided that this word is going to recieve an error character and stroke
+    '                        Dim badword As String = ThisWord
+    '                        Dim checkword As String = badword
+    '                        ' Get a copy of the word back by descriptalizing it 
+    '                        Dim OriginalWord As String = Descriptalize(badword)
+    '                        LengthMeasureWord = OriginalWord.Replace(" ", "") ' Remove the spaces from the original word
+    '                        LengthMeasureWord = StripZeroWidthChars(OriginalWord) ' Remove zero width chars
+    '                        OriginalLength = Len(LengthMeasureWord)
+    '                        Dim SwappedWord As String = ""
+    '                        Dim lengthReduce As Integer = countAnchor + countEndstrokes
+    '                        If OriginalLength > 5 Then GoTo SkipThisError
+    '                        If Len(ThisWord) < 2 Then
+    '                            ThisWord = ThisWord
+    '                        End If
+
+    '                        If CheckAllLower(OriginalWord) Then
+    '                            Select Case True
+    '                                Case Rulel1.CheckMatch(OriginalWord)
+    '                                    SwappedWord = Rulel1.SwapMatch(OriginalWord)
+    '                                    NewRuleApplied = True
+    '                                Case Rulel2.CheckMatch(OriginalWord)
+    '                                    SwappedWord = Rulel2.SwapMatch(OriginalWord)
+    '                                    NewRuleApplied = True
+    '                                Case Rulel3.CheckMatch(OriginalWord)
+    '                                    SwappedWord = Rulel3.SwapMatch(OriginalWord)
+    '                                    NewRuleApplied = True
+    '                                Case Rulel4.CheckMatch(OriginalWord)
+    '                                    SwappedWord = Rulel4.SwapMatch(OriginalWord)
+    '                                    NewRuleApplied = True
+    '                                Case Rulel5.CheckMatch(OriginalWord)
+    '                                    SwappedWord = Rulel5.SwapMatch(OriginalWord)
+    '                                    NewRuleApplied = True
+    '                            End Select
+    '                        End If
+
+    '                        If CheckAllUpper(OriginalWord) Then
+    '                            Select Case True
+    '                                Case Ruleu1.CheckMatch(OriginalWord)
+    '                                    SwappedWord = Ruleu1.SwapMatch(OriginalWord)
+    '                                    NewRuleApplied = True
+    '                                    NewRuleIsUpperCase = True
+    '                                Case Ruleu2.CheckMatch(OriginalWord)
+    '                                    SwappedWord = Ruleu2.SwapMatch(OriginalWord)
+    '                                    NewRuleApplied = True
+    '                                    NewRuleIsUpperCase = True
+    '                                Case Ruleu3.CheckMatch(OriginalWord)
+    '                                    SwappedWord = Ruleu3.SwapMatch(OriginalWord)
+    '                                    NewRuleApplied = True
+    '                                    NewRuleIsUpperCase = True
+    '                                Case Ruleu4.CheckMatch(OriginalWord)
+    '                                    SwappedWord = Ruleu4.SwapMatch(OriginalWord)
+    '                                    NewRuleApplied = True
+    '                                    NewRuleIsUpperCase = True
+    '                                Case Ruleu5.CheckMatch(OriginalWord)
+    '                                    SwappedWord = Ruleu5.SwapMatch(OriginalWord)
+    '                                    NewRuleApplied = True
+    '                                    NewRuleIsUpperCase = True
+    '                            End Select
+    '                        End If
+
+    '                        ' Maybe
+    '                        If NewRuleApplied Then
+    '                            ' Take new word with swapped character and rescriptalize it...
+    '                            ' Make a new instance of the scriptalizer to call to avoid resetting any of the global variables in this call :)
+    '                            Dim Rescriptalizer As New Scriptalizer
+    '                            SwappedWord = Rescriptalizer.Scriptalize(SwappedWord, ThisConfig, ConfigTypes.ConfigData, 0) ' we are only to scriptalize this 1 word and so we pass 0 in as error freq to avoid ending up inside this loop again :)
+    '                            'SwappedWord = Left(SwappedWord, SwappedWord.Length - 2) ' Here we attempt to trim the trailing space off the recursive scriptalizer call
+    '                            SwappedWord = StripZeroWidthChars(SwappedWord) ' New function to get rid of the zero width space chars as they mess up the processing later on
+    '                            badword = SwappedWord
+
+    '                            ' In here you should re-calculate the anchor chars for the rescriptalized word now
+    '                            countAnchor = HasChars(SwappedWord, AnchorChars)
+    '                            countEndstrokes = HasChars(SwappedWord, EndstrokeChars)
+    '                            ActualWordLength = Len(SwappedWord) - (countAnchor + countEndstrokes)
+
+    '                        End If
+
+
+    '                        ' This bit should work as before as it was lifted from original function
+    '                        If Not NewRuleApplied Then
+    '                            ' old rules apply, the new rules for the error have not been applied and so we fall back to the original algorithm
+    '                            Dim newchar As String = Chr(MyRandom.Next(Asc("a"), Asc("z"))) '' get a new random character
+    '                            Dim i As Integer = 0
+    '                            badword = ThisWord ' reassigning this here if it is not a new rule error word should restore the original functionality
+
+    '                            badword = ReplaceOneCharacter(ThisWord, FilterCharacters) ' new error word processing script that avoids processing the anchor characters
+
+    '                        End If
+
+    '                        ' Get length of the word minus the special characters for an accurate cross out char
+    '                        Dim newword As String = New String(ChrW(CrossoutChars(OriginalLength - 1)), 1) & badword & " " & ThisWord
+    '                        'words(w) = New String(ChrW(CrossoutChars(OriginalLength - 1)), 1) & badword & " " & ThisWord
+    '                        words(w) = newword
+
+    '                        bReplaced = True
+    'SkipThisError:
+    '                    End If
+    '                End If
+    '            End If
+
+    '        Next
+
+    '        ' if replacements have been made then join the words back up to the original array and return the modified string
+    '        If bReplaced Then
+    '            Return Join(words, " ")
+    '        End If
+
+    '        ' When no replacements have been made return the original input
+    '        Return sInput
+
+    '    End Function
+
+    Public Function StripZeroWidthChars(ByRef word As String) As String
+        Dim newword As String
+        newword = word.Replace("​", "")
+        Return newword
     End Function
 
     ''' <summary>
@@ -1180,13 +1422,6 @@ Public Class Scriptalizer
         ' Step 4 select a random replacement char to apply for the selected char
         ' Step 5 check the replace char doesnt match what was there previously. if same as original retutn to step 4 and reselect
         ' Stpe 6 put the substitute in the word, put it back to a string and then return it to caller
-
-        'Dim carr As Char() = ThisWord.ToCharArray()
-        '    Dim arr As Integer()
-        '    ReDim arr(Len(carr) - 1)
-        '    For a = 0 To Len(carr) - 1
-        '        arr(a) = AscW(carr(a))
-        '    Next
 
         Do
             ' Step 1
@@ -1259,7 +1494,12 @@ Public Class Scriptalizer
     End Function
 
 
-
+    ''' <summary>
+    ''' This is the original crossings out function that has been deprecated in version 6.4. Left in here as a reference to how it was done before
+    ''' On debug of the new version it was found out that there were in fact many bugs in the original functionality hence almost none of it remains in the newest version
+    ''' </summary>
+    ''' <param name="sInput"></param>
+    ''' <returns></returns>
     Private Function CrossingsOut(ByVal sInput As String) As String
         Dim sOutput As String = String.Empty
         Dim words As String() = sInput.Split(" ")
@@ -1354,6 +1594,7 @@ Public Class Scriptalizer
         If fontVersion >= 6 Then
             sOutput = ProcessSingleLetter(sOutput, "o", {111, 9829, 9830, 1083, 1084})
             sOutput = ProcessSingleLetter(sOutput, "p", {112, 9824, 9827, 1085, 1086})
+            sOutput = ProcessSingleLetter(sOutput, "q", {113, 1087}) ' Added on 20/03/2024 - For some reason q was never added to the V6 font processing so has never been here!
             sOutput = ProcessSingleLetter(sOutput, "r", {114, 9675, 9688, 1088, 1089})
             sOutput = ProcessSingleLetter(sOutput, "s", {115, 9689, 9792, 9794, 1090, 1091, 1092})
             sOutput = ProcessSingleLetter(sOutput, "t", {116, 9788, 9834, 9835, 1093, 1094, 1095})
@@ -1395,7 +1636,13 @@ Public Class Scriptalizer
             sOutput = ProcessSingleLetter(sOutput, "E", {69, 8623, 8624, 8625})
             sOutput = ProcessSingleLetter(sOutput, "F", {70, 8626, 8627})
             sOutput = ProcessSingleLetter(sOutput, "G", {71, 8628, 8629})
-            sOutput = ProcessSingleLetter(sOutput, "H", {72, 8362, 7936})
+
+            If IgnoreCharacters Then
+                sOutput = ProcessSingleLetter(sOutput, "H", {72, 7936}) '8362 omitted for word calls
+            Else
+                sOutput = ProcessSingleLetter(sOutput, "H", {72, 8362, 7936})
+            End If
+
             sOutput = ProcessSingleLetter(sOutput, "J", {74, 7938})
             sOutput = ProcessSingleLetter(sOutput, "K", {75, 7939})
             sOutput = ProcessSingleLetter(sOutput, "L", {76, 7940, 7941})
@@ -1900,7 +2147,56 @@ Public Class Scriptalizer
         sOutput = ReplaceChars(sOutput, {7997, 7998, 7999, 8000, 8001, 8002, 8003, 8004, 8005, 8008, 8009, 8010, 8011, 8012, 8013}, {"#", "#", "$", "$", "%", "&", "&", "(", ")", "*", "-", "/", ":", ";", ";"})
         sOutput = ReplaceChars(sOutput, {8016, 8017, 8018, 8019, 8020, 8021, 8022, 8023, 8025}, {"?", "?", "@", "@", "\", "£", "£", "€", "€"})
 
+        ' this has to be called after all the other replacements are done !!
+        sOutput = RemoveErrorWords(sOutput, CrossoutChars)
+
+        ' Finally strip the zero width space characters out
+        sOutput = RemoveZeroWidthSpaces(sOutput)
+
         Return sOutput
+
+    End Function
+
+    Public Function RemoveZeroWidthSpaces(ByRef sinput As String)
+        Dim newstr As String
+        newstr = sinput.Replace("​", "")
+        Return newstr
+    End Function
+
+
+    Public Function RemoveErrorWords(ByRef sinput As String, ByVal chars As Integer()) As String
+        ' this function finds any error characters in the string and removes the word from the list
+        'Private ReadOnly CrossoutChars As Integer() = {8244, 8354, 8357, 8352, 8353}
+
+        Dim slist As List(Of String) = New List(Of String)
+        slist = sinput.Split(" ").ToList()
+        Dim nlist As List(Of String) = New List(Of String)
+        Dim addflag As Boolean
+
+        For a = 0 To slist.Count - 1
+            addflag = True
+            Select Case True
+                Case slist(a).Contains("‴")
+                    addflag = False
+                Case slist(a).Contains("₢")
+                    addflag = False
+                Case slist(a).Contains("₥")
+                    addflag = False
+                Case slist(a).Contains("₠")
+                    addflag = False
+                Case slist(a).Contains("₡")
+                    addflag = False
+                Case slist(a) = "​" ' this is a sero width space character, dont be fooled!
+                    addflag = False
+                Case slist(a) = "" ' this is am empty string. These have to be removed from the output as well
+                    addflag = False
+            End Select
+            If addflag Then
+                nlist.Add(slist(a))
+            End If
+        Next
+
+        RemoveErrorWords = String.Join(" ", nlist) ' returns the filtered list with spaces added back in
 
     End Function
 
