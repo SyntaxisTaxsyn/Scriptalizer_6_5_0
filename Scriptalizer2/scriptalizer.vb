@@ -154,7 +154,7 @@ Public Class Scriptalizer
     Private ThisHasTriples As Boolean = False
     Private UseTripleToggle As Boolean = False
     Private IgnoreCommas As Boolean = False
-    Private DLL_Version As String = "6.5.0"
+    Private DLL_Version As String = "6.5.2"
     Public ThisConfig As String
     Public IgnoreCharacters As Boolean
 
@@ -506,7 +506,7 @@ Public Class Scriptalizer
             If rules(rule) Then
                 If Not fontVersion < 5.0 Then
                     If fontVersion >= 6 Then
-                        sOutput = ProcessWordEnd(sOutput, "s", {-8494, -9558, -1027, -8610}, True)
+                        sOutput = ProcessWordEnd(sOutput, "s", {8494, 9558, 1027, 8610}, True)
                     Else
                         sOutput = ProcessWordEnd(sOutput, "s", {-8494, -9558}, True)
                     End If
