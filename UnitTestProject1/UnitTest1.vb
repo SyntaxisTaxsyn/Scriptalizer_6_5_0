@@ -180,6 +180,91 @@ Imports Quantum
 
     End Sub
 
+    <TestMethod()> Public Sub TestIgnoreBrackets()
+
+        Dim tobj As New Scriptalizer
+
+        ' The text inside { } should be left completely unchanged.
+        Dim tstring As String = "grl grl {THIS TEXT SHOULD NOT BE PROCESSED} grl grl"
+
+        BuildTestConfig()
+
+        Dim result As String = tobj.Scriptalize(tstring, TestConfig, ConfigTypes.ConfigData, 1, True, True)
+
+        MsgBox(result)
+
+        ' Check that the ignored section is still exactly as supplied
+        Assert.IsTrue(result.Contains("{THIS TEXT SHOULD NOT BE PROCESSED}"))
+
+        ' Check that the result is not simply the original input
+        ' (the text outside the brackets should have been processed)
+        Assert.AreNotEqual(tstring, result)
+
+    End Sub
+
+    <TestMethod()> Public Sub TestDontIgnoreBrackets()
+
+        Dim tobj As New Scriptalizer
+
+        ' The text inside { } should be left completely unchanged.
+        Dim tstring As String = "grl grl {THIS TEXT SHOULD NOT BE PROCESSED} grl grl"
+
+        BuildTestConfig()
+
+        Dim result As String = tobj.Scriptalize(tstring, TestConfig, ConfigTypes.ConfigData, 1, True, False)
+
+        MsgBox(result)
+
+        ' Check that the ignored section has been processed (brackets not ignored as option is off)
+        Assert.IsFalse(result.Contains("{THIS TEXT SHOULD NOT BE PROCESSED}"))
+
+        ' Check that the result is not simply the original input
+        ' (all the text should have been processed)
+        Assert.AreNotEqual(tstring, result)
+
+    End Sub
+
+    <TestMethod()> Public Sub TestIgnoreBracketsUnmatchedOpeningBracket()
+
+        Dim tobj As New Scriptalizer
+
+        ' There is no closing bracket, so the entire string should
+        ' be processed normally.
+        Dim tstring As String = "grl grl {grl grl grl"
+
+        BuildTestConfig()
+
+        Dim result As String = tobj.Scriptalize(tstring, TestConfig, ConfigTypes.ConfigData, 1, True, True)
+
+        MsgBox(result)
+
+        ' Because there is no matching }, the { is not an ignore section.
+        ' Therefore the result should be different from the original.
+        Assert.AreNotEqual(tstring, result)
+
+    End Sub
+
+    <TestMethod()> Public Sub TestIgnoreMultipleBrackets()
+
+        Dim tobj As New Scriptalizer
+
+        Dim tstring As String = "grl {FIRST IGNORED SECTION} grl grl {SECOND IGNORED SECTION} grl"
+
+        BuildTestConfig()
+
+        Dim result As String = tobj.Scriptalize(tstring, TestConfig, ConfigTypes.ConfigData, 1, True, True)
+
+        MsgBox(result)
+
+        ' Both bracketed sections should remain completely unchanged
+        Assert.IsTrue(result.Contains("{FIRST IGNORED SECTION}"))
+        Assert.IsTrue(result.Contains("{SECOND IGNORED SECTION}"))
+
+        ' The overall result should have been processed
+        Assert.AreNotEqual(tstring, result)
+
+    End Sub
+
     <TestMethod()> Public Sub TestMethod1()
 
         ' this test method is commented out for the moment as its test was not relevant to the current test suite for the functionality additions in V6.3 with enhanced error word generation

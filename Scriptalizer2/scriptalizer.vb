@@ -131,6 +131,9 @@ End Module
 '' *** ^^^^^^^^^^^^         IGNORE ABOVE INSTRUCION; DLL is no longer distributed in that way :-)         ^^^^^^^^^^^^^^^^^ ***
 '' ****************************************************************************************************************************
 '' ****************************************************************************************************************************
+
+'' Version History
+'' DLL_Version 6.5.3 - Added an ignore brackets function to the scriptalizer dll call for a feature added on the website
 Public Class Scriptalizer
     Implements IDisposable
     Private fontName As String = "unknown"
@@ -154,7 +157,8 @@ Public Class Scriptalizer
     Private ThisHasTriples As Boolean = False
     Private UseTripleToggle As Boolean = False
     Private IgnoreCommas As Boolean = False
-    Private DLL_Version As String = "6.5.2"
+    Private IgnoreBrackets As Boolean = False
+    Private DLL_Version As String = "6.5.5"
     Public ThisConfig As String
     Public IgnoreCharacters As Boolean
 
@@ -219,6 +223,120 @@ Public Class Scriptalizer
         Try
             CrossoutFrequency = CInt(ErrorFrequency)
             Return ProcessAll(InputText)             '' This is where the magic happens...
+        Catch x1 As Exception
+            Return "S!005: Error occurred during scriptalization; Please contact Quantum Enterprises for support, quoting error message """ & x1.Message & """"
+        End Try
+        Return "S!099: Unexpected program condition; Please contact Quantum Enterprises for support, quoting error message ""S!099"""
+    End Function
+
+    Public Function Scriptalize(InputText As String, Config As String, ConfigType As ConfigTypes, ErrorFrequency As Integer, _ignoreCommas As Boolean, _ignoreBrackets As Boolean) As String
+        IgnoreCharacters = False
+        IgnoreCommas = _ignoreCommas
+        IgnoreBrackets = _ignoreBrackets
+        ThisConfig = Config ' Capture the current config for resuse later during the new error function if required
+        Try
+            If CheckedOK Is Nothing Then  '' PERFORM STARTUP CHECK WITH QuantumEnterprises
+                Startcheck()
+            End If
+            CheckedOK = True
+            If Not CheckedOK Then
+                Return ("S!006: License key not validated with QuantumEnterprises" & retstring.ToLower)
+            End If
+
+            Dim sConfig As String() = Nothing  '' this will hold each line of the config file
+            Select Case ConfigType
+                Case ConfigTypes.ExternalFile                '' load config from external file (used 99.99% of the time)
+                    Try
+                        sConfig = File.ReadAllLines(Config)
+                    Catch ex0 As Exception
+                        Return "S!001: Unable to load config from file " & Config
+                    End Try
+                Case ConfigTypes.ConfigData                  '' config data is passed in as a parameter
+                    If Config.Contains(vbCr) Then
+                        sConfig = Config.Split(vbLf)
+                    Else
+                        sConfig = Config.Split(vbCr)
+                    End If
+                    For i As Integer = 0 To sConfig.Length - 1
+                        sConfig(i) = sConfig(i).Replace(vbCr, "").Replace(vbLf, "")
+                    Next
+                    'Case ConfigTypes.Standard
+                    '' Never implemented
+            End Select
+
+            If UBound(sConfig) > 5 Then
+                fontName = sConfig(0).Replace("""", "")                     '' Font name is in first line 
+                fontVersion = CDec(sConfig(2).Replace("""", String.Empty))  '' Font version is in third line; default font size is in second, but we're not interested in that
+                For i As Integer = 0 To 25                                  '' Load config flags into arrays
+                    ConfigAnchors(i) = sConfig(i + 3).Split(",")(0)
+                    ConfigEndStrokes(i) = sConfig(i + 3).Split(",")(1)
+                    If fontVersion > 4.0 Then
+                        ConfigAnchorsAfterCaps(i) = sConfig(i + 3 + 26)
+                    End If
+                Next
+            Else
+                Return "S!004: Invalid or corrupt Config data"  '' Config data is much too short
+            End If
+
+            If fontVersion = 0.0 Then
+                Return "S!002: invalid, corrupt or missing config data"
+            End If
+        Catch x As Exception
+            Return "S!003: an Error processing your configuration file. Please contact Quantum Enterprises for support, quoting error message """ & x.Message & """"
+        End Try
+
+        Try
+            CrossoutFrequency = CInt(ErrorFrequency)
+            'Return ProcessAll(InputText)             '' This is where the magic happens...
+
+            If Not IgnoreBrackets Then
+                ' Normal processing - brackets are not being ignored
+                Return ProcessAll(InputText)
+            End If
+
+            ' IgnoreBrackets is ON.
+            ' Only text contained within a valid { ... } pair is excluded
+            ' from ProcessAll(). Everything else is processed normally.
+
+            Dim result As New System.Text.StringBuilder()
+            Dim currentPosition As Integer = 0
+
+            While currentPosition < InputText.Length
+
+                ' Find the next opening bracket
+                Dim openBracket As Integer = InputText.IndexOf("{"c, currentPosition)
+
+                If openBracket = -1 Then
+                    ' No more opening brackets - process everything remaining
+                    result.Append(ProcessAll(InputText.Substring(currentPosition)))
+                    Exit While
+                End If
+
+                ' Look for a matching closing bracket
+                Dim closeBracket As Integer = InputText.IndexOf("}"c, openBracket + 1)
+
+                If closeBracket = -1 Then
+                    ' No closing bracket, so this is not a valid pair.
+                    ' Process everything from here normally.
+                    result.Append(ProcessAll(InputText.Substring(currentPosition)))
+                    Exit While
+                End If
+
+                ' Process everything before the opening bracket
+                If openBracket > currentPosition Then
+                    result.Append(ProcessAll(InputText.Substring(currentPosition, openBracket - currentPosition)))
+                End If
+
+                ' Keep the valid { ... } section completely unchanged
+                result.Append(InputText.Substring(openBracket, closeBracket - openBracket + 1))
+
+                ' Continue processing after the closing bracket
+                currentPosition = closeBracket + 1
+
+            End While
+
+            Return result.ToString()
+
         Catch x1 As Exception
             Return "S!005: Error occurred during scriptalization; Please contact Quantum Enterprises for support, quoting error message """ & x1.Message & """"
         End Try
@@ -788,6 +906,21 @@ Public Class Scriptalizer
             If fontVersion >= 6 Then
                 sOutput = ProcessSpaceCharacter(sOutput, " ", {32, 7983, 7984})
             End If
+
+            ' Protect breaks introduced by alternate glyphs and keep word separators breakable.
+            Const AdjacentGlyph As String = "[^\s\u200B\u1F2F\u1F30\u2060]"
+            Const NumberAndCapitalVariants As String = "[\u20A7\u20AA\u2116]" ' 0, H, 2
+            Const SymbolsBeforeVariant As String =
+                "[\u0024\u0025\u0029\u002B\u002C\u002E\u003A\u003B\u005C\u005D\u00A2\u00A3\u20AC]"
+            Const SymbolsAfterVariant As String =
+                "[\u0024\u0025\u0028\u002B\u005B\u005C\u007B\u00A2\u00A3\u20AC]"
+            Dim protectedBoundaryPattern As String =
+                "(?<=[\u203C\u263B])(?=" & AdjacentGlyph & ")|" &
+                "(?<=" & AdjacentGlyph & ")(?=\u263B)|" &
+                "(?<=" & NumberAndCapitalVariants & ")(?=" & NumberAndCapitalVariants & "|" & SymbolsAfterVariant & ")|" &
+                "(?<=" & SymbolsBeforeVariant & ")(?=" & NumberAndCapitalVariants & ")"
+
+            sOutput = Regex.Replace(sOutput, protectedBoundaryPattern, ChrW(&H2060).ToString())
 
         Catch ex As Exception
             sOutput = "Oops.. something went wrong in rule " & rule.ToString() & ": " & ex.Message & vbCrLf & sOutput
@@ -2152,6 +2285,7 @@ SkipThisError:
 
         ' Finally strip the zero width space characters out
         sOutput = RemoveZeroWidthSpaces(sOutput)
+        sOutput = sOutput.Replace(ChrW(&H2060).ToString(), String.Empty)
 
         Return sOutput
 
