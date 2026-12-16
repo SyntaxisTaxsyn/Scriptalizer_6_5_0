@@ -158,7 +158,7 @@ Public Class Scriptalizer
     Private UseTripleToggle As Boolean = False
     Private IgnoreCommas As Boolean = False
     Private IgnoreBrackets As Boolean = False
-    Private DLL_Version As String = "6.5.5"
+    Private DLL_Version As String = "6.5.6"
     Public ThisConfig As String
     Public IgnoreCharacters As Boolean
 
@@ -905,6 +905,7 @@ Public Class Scriptalizer
             ' process space characters for V6 fonts and above. This has to be done after the crossing out because the space characters dont get processed properly otherwise
             If fontVersion >= 6 Then
                 sOutput = ProcessSpaceCharacter(sOutput, " ", {32, 7983, 7984})
+                sOutput = CycleCapitalGlyphs(sOutput)
             End If
 
             ' Protect breaks introduced by alternate glyphs and keep word separators breakable.
@@ -926,6 +927,60 @@ Public Class Scriptalizer
             sOutput = "Oops.. something went wrong in rule " & rule.ToString() & ": " & ex.Message & vbCrLf & sOutput
         End Try
         Return sOutput
+    End Function
+
+    Private Function CycleCapitalGlyphs(inputText As String) As String
+        ' A through Z, in the order used by the V6 substitutions in ProcessAllSingleLetters.
+        Dim cycles As Integer()() = {
+        New Integer() {65, 8615, 8630, 8617},
+        New Integer() {66, 8618},
+        New Integer() {67, 8619, 8620},
+        New Integer() {68, 8621, 8622},
+        New Integer() {69, 8623, 8624, 8625},
+        New Integer() {70, 8626, 8627},
+        New Integer() {71, 8628, 8629},
+        New Integer() {72, 8362, 7936},
+        New Integer() {73, 8745, 8744, 7937},
+        New Integer() {74, 7938},
+        New Integer() {75, 7939},
+        New Integer() {76, 7940, 7941},
+        New Integer() {77, 7942, 7943},
+        New Integer() {78, 7944, 7945},
+        New Integer() {79, 7946, 7947},
+        New Integer() {80, 7948, 7949},
+        New Integer() {81},
+        New Integer() {82, 7950, 7951},
+        New Integer() {83, 7952, 7953, 7954},
+        New Integer() {84, 7955, 7956, 7957},
+        New Integer() {85, 7960, 7961},
+        New Integer() {86, 7962},
+        New Integer() {87, 7963},
+        New Integer() {88, 7964, 7965},
+        New Integer() {89, 7968},
+        New Integer() {90, 7969, 7970}
+    }
+        If IgnoreCharacters Then cycles(7) = New Integer() {72, 7936}
+
+        Dim letterByGlyph As New Dictionary(Of Char, Integer)
+        Dim nextPositions(cycles.Length - 1) As Integer
+        For letterIndex As Integer = 0 To cycles.Length - 1
+            For Each glyph As Integer In cycles(letterIndex)
+                letterByGlyph.Add(ChrW(glyph), letterIndex)
+            Next
+        Next
+
+        ' Read the original glyphs once so replacements never advance another cycle.
+        Dim output As Char() = inputText.ToCharArray()
+        For i As Integer = 0 To output.Length - 1
+            Dim letterIndex As Integer
+            If letterByGlyph.TryGetValue(output(i), letterIndex) Then
+                Dim cycle As Integer() = cycles(letterIndex)
+                Dim position As Integer = nextPositions(letterIndex)
+                output(i) = ChrW(cycle(position))
+                nextPositions(letterIndex) = (position + 1) Mod cycle.Length
+            End If
+        Next
+        Return New String(output)
     End Function
 
 #If DebugVersion Then
